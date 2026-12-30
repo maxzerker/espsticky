@@ -1,0 +1,942 @@
+#include "DashboardUi.h"
+
+#include <font/GFXFF/FreeSansBold9pt7b.h>
+#include <font/GFXFF/FreeSansBold12pt7b.h>
+#include <font/GFXFF/FreeSansBold18pt7b.h>
+#include <panel/Panel_EPaper.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <algorithm>
+
+namespace {
+constexpr int kMargin = 14;
+constexpr int kGap = 12;
+constexpr int kContentTop = 56;
+constexpr uint8_t kDarkGray = 1;
+constexpr uint8_t kLightGray = 2;
+
+Box inset(Box box, int amount) {
+  return {box.x + amount, box.y + amount, box.w - 2 * amount, box.h - 2 * amount};
+}
+
+Box column(Box box, int index, int count, int gap) {
+  const int usable = box.w - (count - 1) * gap;
+  const int start = usable * index / count;
+  const int end = usable * (index + 1) / count;
+  return {box.x + start + index * gap, box.y, end - start, box.h};
+}
+
+void formatWatts(char *text, size_t length, int watts) {
+  const int magnitude = abs(watts);
+  if (magnitude > 0 && magnitude < 10) {
+    snprintf(text, length, "%d W", watts);
+  } else {
+    const int centiKw = (magnitude + 5) / 10;
+    snprintf(text, length, "%s%d.%02d kW", watts < 0 ? "-" : "", centiKw / 100, centiKw % 100);
+  }
+}
+
+void formatEnergy(char *text, size_t length, int tenths) {
+  snprintf(text, length, "%d.%d kWh", tenths / 10, tenths % 10);
+}
+
+const char *direction(int watts, const char *positive, const char *negative) {
+  return watts > 0 ? positive : watts < 0 ? negative : "Idle";
+}
+
+void formatStandbyPeriod(char *text, size_t length, uint16_t seconds) {
+  if (seconds < 60) snprintf(text, length, "%u sec", static_cast<unsigned>(seconds));
+  else snprintf(text, length, "%u min", static_cast<unsigned>(seconds / 60));
+}
+}  // namespace
+
+uint16_t DashboardUi::gray(uint8_t level, uint16_t monochrome) const {
+  return grayscale_ ? level : monochrome;
+}
+
+uint16_t DashboardUi::white() const { return gray(3, TFT_WHITE); }
+
+void DashboardUi::weatherShade(Box box, uint8_t level) {
+  if (!fastDisplay_ || level == 0 || level == 3) {
+    display_.fillRect(box.x, box.y, box.w, box.h, gray(level, level < 2 ? TFT_BLACK : TFT_WHITE));
+    return;
+  }
+  const uint8_t rotation = display_.getRotation();
+  const Box native = rotateBox(box, width_, height_, rotation);
+  const int stride = (((rotation & 1) ? height_ : width_) + 7) / 8;
+  auto &panel = static_cast<Panel_EPaper &>(display_.panel());
+  auto *frame = panel.frameBuffer();
+  // Repeat a 4 x 4 ordered dither at native resolution, with the same phase on every redraw.
+  constexpr uint8_t lightRows[] = {0x55, 0xFF, 0x77, 0xFF};
+  const int first = native.x / 8;
+  const int last = (native.right() - 1) / 8;
+  const uint8_t firstMask = 0xFF >> (native.x & 7);
+  const uint8_t lastMask = 0xFF << ((8 - (native.right() & 7)) & 7);
+  for (int y = native.y; y < native.bottom(); ++y) {
+    auto *row = frame + y * stride;
+    const uint8_t pattern = level == kLightGray ? lightRows[y & 3] : ~lightRows[y & 3];
+    for (int index = first; index <= last; ++index) {
+      const uint8_t mask = (index == first ? firstMask : 0xFF) & (index == last ? lastMask : 0xFF);
+      row[index] = (row[index] & ~mask) | (pattern & mask);
+    }
+  }
+}
+
+void DashboardUi::add(Box box, Action action, uint8_t value, bool focusable, Box tapArea) {
+  if (count_ < static_cast<int>(sizeof(targets_) / sizeof(targets_[0]))) {
+    targets_[count_++] = {box, tapArea.w > 0 ? tapArea : box, action, value, focusable};
+  }
+}
+
+TouchTarget DashboardUi::target(int index) const {
+  return index >= 0 && index < count_ ? targets_[index] : TouchTarget{};
+}
+
+TouchTarget DashboardUi::hit(int x, int y) const {
+  for (int index = count_ - 1; index >= 0; --index) {
+    if (targets_[index].tapArea.contains(x, y)) return targets_[index];
+  }
+  return {};
+}
+
+int DashboardUi::moveFocus(int index, int step) const {
+  if (!count_) return -1;
+  if (index < 0) index = step > 0 ? count_ - 1 : 0;
+  for (int attempt = 0; attempt < count_; ++attempt) {
+    index = (index + step + count_) % count_;
+    if (targets_[index].focusable) return index;
+  }
+  return -1;
+}
+
+void DashboardUi::text(const char *value, int x, int y, uint8_t font, uint8_t align,
+                       uint16_t color, uint8_t scale) {
+  display_.setTextDatum(align);
+  display_.setTextSize(scale);
+  display_.setTextColor(color);
+  display_.drawString(value, x, y, font);
+}
+
+void DashboardUi::bold(const char *value, int x, int y, uint8_t align, uint16_t color, bool large) {
+  display_.setFreeFont(large ? &FreeSansBold18pt7b : &FreeSansBold12pt7b);
+  text(value, x, y, 1, align, color);
+  display_.setFreeFont();
+}
+
+void DashboardUi::compactBold(const char *value, int x, int y, uint8_t align, uint16_t color) {
+  display_.setFreeFont(&FreeSansBold9pt7b);
+  text(value, x, y, 1, align, color);
+  display_.setFreeFont();
+}
+
+void DashboardUi::button(Box box, const char *label, bool selected, Action action,
+                         uint8_t value, bool enabled, Box tapArea) {
+  if (selected) display_.fillRoundRect(box.x, box.y, box.w, box.h, 5, TFT_BLACK);
+  else {
+    display_.drawRoundRect(box.x, box.y, box.w, box.h, 5, TFT_BLACK);
+    display_.drawRoundRect(box.x + 1, box.y + 1, box.w - 2, box.h - 2, 4, TFT_BLACK);
+  }
+  display_.setTextSize(1);
+  display_.setFreeFont(&FreeSansBold12pt7b);
+  if (display_.textWidth(label, 1) > box.w - 12) display_.setFreeFont(&FreeSansBold9pt7b);
+  text(label, box.x + box.w / 2, box.y + box.h / 2, 1, MC_DATUM,
+       selected ? white() : TFT_BLACK);
+  display_.setFreeFont();
+  if (enabled) add(box, action, value, true, tapArea);
+}
+
+void DashboardUi::number(const char *value, const char *unit, int x, int y,
+                         uint16_t color, uint8_t font) {
+  text(value, x, y, font, TL_DATUM, color);
+  const int valueWidth = display_.textWidth(value, font);
+  const int valueHeight = display_.fontHeight(font);
+  text(unit, x + valueWidth + 6, y + valueHeight - 5, 4, BL_DATUM, color);
+}
+
+void DashboardUi::power(int watts, int x, int y, uint8_t align, uint16_t color) {
+  char value[18];
+  formatWatts(value, sizeof(value), watts);
+  text(value, x, y, 4, align, color);
+}
+
+void DashboardUi::percentage(int value, int x, int y, uint8_t font, uint8_t align, uint16_t ink) {
+  const bool known = value >= 0 && value <= 100;
+  char digits[5] = "--";
+  if (known) snprintf(digits, sizeof(digits), "%d", value);
+  display_.setTextSize(1);
+  if (font == 1) display_.setFreeFont(&FreeSansBold9pt7b);
+  const int digitWidth = display_.textWidth(digits, font);
+  const int markSize = font == 6 ? 22 : font == 4 ? 17 : 13;
+  const int width = digitWidth + (known ? markSize + 3 : 0);
+  const int left = align == MC_DATUM ? x - width / 2 : align == MR_DATUM ? x - width : x;
+  text(digits, left, y, font, ML_DATUM, ink);
+  if (font == 1) display_.setFreeFont();
+  if (!known) return;
+
+  // Draw the slash and dots directly. Font 2's percent bitmap has a bad row stride.
+  const int markX = left + digitWidth + 3;
+  const int radius = markSize / 5;
+  const int half = markSize / 2;
+  display_.drawCircle(markX + radius, y - half + radius, radius, ink);
+  display_.drawCircle(markX + markSize - 1 - radius, y + half - radius, radius, ink);
+  display_.drawLine(markX + 1, y + half, markX + markSize - 2, y - half, ink);
+  if (markSize >= 17) display_.drawLine(markX + 2, y + half, markX + markSize - 1, y - half, ink);
+}
+
+void DashboardUi::batteryIcon(int soc, int x, int y, int width, uint16_t ink, uint16_t paper) {
+  const int height = width / 2;
+  display_.fillRect(x, y, width, height, paper);
+  display_.drawRoundRect(x, y, width, height, 2, ink);
+  if (width >= 26) display_.drawRoundRect(x + 1, y + 1, width - 2, height - 2, 2, ink);
+  display_.fillRect(x + width, y + height / 3, 3, std::max(2, height / 3), ink);
+  if (soc >= 0 && soc <= 100) {
+    const int fill = (width - 6) * soc / 100;
+    const uint16_t charge = ink == TFT_BLACK ? gray(kDarkGray, ink) : ink;
+    if (fill > 0) display_.fillRect(x + 3, y + 3, fill, height - 6, charge);
+  }
+}
+
+void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper) {
+  display_.fillRoundRect(box.x, box.y, box.w, box.h, 10, paper);
+  const int cx = box.x + box.w / 2;
+  const int top = box.y + std::max(0, (box.h - 260) / 2);
+  const char *status = direction(data.batteryWatts, "Charging", "Discharging");
+  compactBold(status, cx, top + 19, MC_DATUM, ink);
+  const Box gauge{cx - 24, top + 49, 48, 110};
+  display_.fillRoundRect(cx - 9, gauge.y - 8, 18, 10, 2, ink);
+  display_.fillRoundRect(gauge.x, gauge.y, gauge.w, gauge.h, 6, ink);
+  const Box inside = inset(gauge, 3);
+  display_.fillRoundRect(inside.x, inside.y, inside.w, inside.h, 4, paper);
+  const bool known = data.homeBatterySoc >= 0 && data.homeBatterySoc <= 100;
+  if (known) {
+    const Box volume = inset(gauge, 6);
+    const int filled = volume.h * data.homeBatterySoc / 100;
+    if (filled) display_.fillRect(volume.x, volume.bottom() - filled, volume.w, filled, ink);
+    for (int mark = 1; mark < 4; ++mark) {
+      const int y = volume.bottom() - mark * volume.h / 4;
+      display_.drawFastHLine(volume.x, y, 5, y >= volume.bottom() - filled ? paper : ink);
+      display_.drawFastHLine(volume.right() - 5, y, 5, y >= volume.bottom() - filled ? paper : ink);
+    }
+  }
+  percentage(data.homeBatterySoc, cx, gauge.bottom() + 29, 6, MC_DATUM, ink);
+  char rate[18];
+  formatWatts(rate, sizeof(rate), abs(data.batteryWatts));
+  bold(rate, cx, gauge.bottom() + 67, MC_DATUM, ink);
+}
+
+void DashboardUi::homeIcon(int index, int x, int y) {
+  switch (index) {
+    case 0:
+      display_.drawRoundRect(x + 10, y, 7, 20, 3, TFT_BLACK);
+      display_.fillCircle(x + 13, y + 21, 6, TFT_BLACK);
+      display_.drawFastVLine(x + 13, y + 7, 14, TFT_BLACK);
+      display_.drawFastHLine(x + 19, y + 5, 5, TFT_BLACK);
+      display_.drawFastHLine(x + 19, y + 11, 5, TFT_BLACK);
+      break;
+    case 1:
+      display_.drawRect(x + 4, y, 18, 26, TFT_BLACK);
+      display_.drawRect(x + 6, y + 2, 14, 24, TFT_BLACK);
+      display_.fillCircle(x + 16, y + 14, 2, TFT_BLACK);
+      display_.drawFastHLine(x + 1, y + 26, 24, TFT_BLACK);
+      break;
+    case 2:
+      display_.drawCircle(x + 13, y + 10, 8, TFT_BLACK);
+      display_.drawCircle(x + 13, y + 10, 7, TFT_BLACK);
+      display_.fillRoundRect(x + 9, y + 19, 9, 5, 2, TFT_BLACK);
+      display_.drawFastHLine(x + 11, y + 26, 5, TFT_BLACK);
+      break;
+    case 3:
+      display_.fillRoundRect(x + 5, y + 6, 16, 13, 4, TFT_BLACK);
+      display_.fillRect(x + 8, y + 1, 3, 7, TFT_BLACK);
+      display_.fillRect(x + 15, y + 1, 3, 7, TFT_BLACK);
+      display_.fillRect(x + 12, y + 18, 3, 9, TFT_BLACK);
+      break;
+  }
+}
+
+void DashboardUi::header(const DashboardData &data, bool sleeping) {
+  constexpr int y = 24;
+  const int right = width_ - kMargin;
+  const int iconX = right - 79;
+  const int wifiRight = iconX - 12;
+  bold(data.stickyDateTime, kMargin, y, ML_DATUM);
+  if (sleeping || !data.wifiSsid[0]) {
+    compactBold(sleeping ? "Wi-Fi off" : "Wi-Fi setup", wifiRight, y, MR_DATUM);
+  } else {
+    char name[sizeof(data.wifiSsid)];
+    strlcpy(name, data.wifiSsid, sizeof(name));
+    for (char *c = name; *c; ++c) if (*c < ' ' || *c > '~') *c = '?';
+    char status[18];
+    if (data.sampleFeedOnline) snprintf(status, sizeof(status), "%d dBm", data.wifiRssi);
+    else strlcpy(status, data.wifiRssi ? "No feed" : "No Wi-Fi", sizeof(status));
+    if (portrait_) {
+      display_.setFreeFont(&FreeSansBold12pt7b);
+      const int remaining = wifiRight - kMargin - display_.textWidth(data.stickyDateTime, 1) - 9;
+      display_.setFreeFont(&FreeSansBold9pt7b);
+      size_t length = strlen(name);
+      while (length && display_.textWidth(name, 1) > remaining) name[--length] = '\0';
+      display_.setFreeFont();
+      compactBold(name, wifiRight, y - 9, MR_DATUM);
+      compactBold(status, wifiRight, y + 10, MR_DATUM);
+    } else {
+      char network[56];
+      snprintf(network, sizeof(network), "%s  %s", name, status);
+      compactBold(network, wifiRight, y, MR_DATUM);
+    }
+  }
+  batteryIcon(data.stickyBatterySoc, iconX, y - 6, 24, TFT_BLACK, white());
+  percentage(data.stickyBatterySoc, right, y, data.stickyBatterySoc == 100 ? 1 : 4, MR_DATUM, TFT_BLACK);
+  display_.fillRect(kMargin, 46, width_ - 2 * kMargin, 2, TFT_BLACK);
+}
+
+void DashboardUi::navigation(Page page) {
+  const Box nav{kMargin, height_ - 51, width_ - 2 * kMargin, 41};
+  display_.drawRoundRect(nav.x, nav.y, nav.w, nav.h, 7, TFT_BLACK);
+  constexpr int gap = 5;
+  for (int index = 0; index < 4; ++index) {
+    const Box tab = column(nav, index, 4, gap);
+    const int left = index == 0 ? 0 : tab.x - gap / 2;
+    const int right = index == 3 ? width_ : tab.right() + gap - gap / 2;
+    const Box tapArea{left, nav.y - 4, right - left, height_ - nav.y + 4};
+    const bool active = index == static_cast<int>(page);
+    const Box face = inset(tab, 3);
+    if (active) display_.fillRoundRect(face.x, face.y, face.w, face.h, 5, TFT_BLACK);
+    bold(kPageNames[index], tab.x + tab.w / 2, tab.y + tab.h / 2, MC_DATUM, active ? white() : TFT_BLACK);
+    add(tab, Action::Page, index, true, tapArea);
+  }
+}
+
+void DashboardUi::weatherIcon(Weather weather, int x, int y, uint16_t ink, uint16_t paper) {
+  if (weather == Weather::Sunny || weather == Weather::PartlyCloudy) {
+    const int cx = x + (weather == Weather::Sunny ? 20 : 13);
+    const int cy = y + (weather == Weather::Sunny ? 20 : 12);
+    display_.drawCircle(cx, cy, 7, ink);
+    display_.drawFastHLine(cx - 13, cy, 4, ink);
+    display_.drawFastHLine(cx + 10, cy, 4, ink);
+    display_.drawFastVLine(cx, cy - 13, 4, ink);
+    display_.drawFastVLine(cx, cy + 10, 4, ink);
+    display_.drawLine(cx - 9, cy - 9, cx - 12, cy - 12, ink);
+    display_.drawLine(cx + 9, cy - 9, cx + 12, cy - 12, ink);
+    display_.drawLine(cx - 9, cy + 9, cx - 12, cy + 12, ink);
+    display_.drawLine(cx + 9, cy + 9, cx + 12, cy + 12, ink);
+    if (weather == Weather::Sunny) return;
+  }
+  display_.fillCircle(x + 11, y + 23, 7, ink);
+  display_.fillCircle(x + 21, y + 18, 10, ink);
+  display_.fillCircle(x + 32, y + 23, 7, ink);
+  display_.fillRect(x + 11, y + 22, 22, 8, ink);
+  if (weather == Weather::PartlyCloudy) {
+    display_.drawFastHLine(x + 9, y + 25, 27, paper);
+  } else if (weather == Weather::Rain || weather == Weather::LightRain) {
+    const int drops = weather == Weather::Rain ? 3 : 2;
+    const int length = weather == Weather::Rain ? 7 : 4;
+    for (int index = 0; index < drops; ++index) {
+      const int dx = x + 13 + index * 9;
+      display_.drawLine(dx, y + 34, dx - 3, y + 34 + length, ink);
+    }
+  } else if (weather == Weather::Thunder) {
+    display_.drawLine(x + 24, y + 30, x + 17, y + 37, ink);
+    display_.drawLine(x + 17, y + 37, x + 24, y + 37, ink);
+    display_.drawLine(x + 24, y + 37, x + 19, y + 43, ink);
+  } else if (weather == Weather::Fog) {
+    display_.drawFastHLine(x + 7, y + 34, 28, ink);
+    display_.drawFastHLine(x + 11, y + 39, 20, ink);
+  } else if (weather == Weather::Snow) {
+    for (int index = 0; index < 3; ++index) display_.fillCircle(x + 13 + index * 9, y + 36, 2, ink);
+  }
+}
+
+void DashboardUi::home(const DashboardData &data, bool liveDemo) {
+  const int solarWidth = portrait_ ? body_.w : body_.w * 55 / 100;
+  const int solarHeight = portrait_ ? 332 : body_.h;
+  const Box solarBox{body_.x, body_.y, solarWidth, solarHeight};
+  const Box house = portrait_
+      ? Box{body_.x, solarBox.bottom() + kGap, body_.w, body_.bottom() - solarBox.bottom() - kGap}
+      : Box{solarBox.right() + kGap, body_.y, body_.right() - solarBox.right() - kGap, body_.h};
+  uint8_t shade = 3;
+  switch (data.weather) {
+    case Weather::PartlyCloudy:
+    case Weather::Cloudy:
+    case Weather::LightRain: shade = kLightGray; break;
+    case Weather::Rain:
+    case Weather::Fog: shade = kDarkGray; break;
+    case Weather::Thunder: shade = 0; break;
+    default: break;
+  }
+  weatherShade(solarBox, shade);
+  constexpr int radius = 11;
+  for (int y = 0; y < radius; ++y) {
+    for (int x = 0; x < radius; ++x) {
+      const int dx = radius - 1 - x;
+      const int dy = radius - 1 - y;
+      if (dx * dx + dy * dy < radius * radius) continue;
+      display_.drawPixel(solarBox.x + x, solarBox.y + y, white());
+      display_.drawPixel(solarBox.right() - 1 - x, solarBox.y + y, white());
+      display_.drawPixel(solarBox.x + x, solarBox.bottom() - 1 - y, white());
+      display_.drawPixel(solarBox.right() - 1 - x, solarBox.bottom() - 1 - y, white());
+    }
+  }
+  display_.drawRoundRect(solarBox.x, solarBox.y, solarBox.w, solarBox.h, radius, TFT_BLACK);
+  const uint16_t ink = shade < 2 ? white() : TFT_BLACK;
+  const uint16_t weatherPaper = gray(shade, shade < 2 ? TFT_BLACK : TFT_WHITE);
+  bold("Solar now", solarBox.x + 16, solarBox.y + 30, ML_DATUM, ink, true);
+  weatherButton_ = {solarBox.right() - 249, solarBox.y + 7, 237, 45};
+  bold(kWeather[static_cast<int>(data.weather)].name,
+       weatherButton_.right() - 50, weatherButton_.y + 23, MR_DATUM, ink);
+  weatherIcon(data.weather, weatherButton_.right() - 45, weatherButton_.y, ink, weatherPaper);
+  add(weatherButton_, Action::Outlook);
+
+  const Box readings{solarBox.x + 16, solarBox.y + 59, solarBox.w - 32, solarBox.h - 71};
+  display_.fillRect(readings.x, readings.y - 5, readings.w, 2, ink);
+  const Box gauge{readings.right() - 130, readings.y + 3, 130, readings.h - 3};
+  homeBattery(gauge, data, ink == TFT_BLACK ? white() : TFT_BLACK, ink);
+
+  const int left = readings.x;
+  const int right = gauge.x - 14;
+  char solar[14];
+  snprintf(solar, sizeof(solar), "%d.%02d", data.solarWatts / 1000, (data.solarWatts % 1000) / 10);
+  const uint8_t valueFont = display_.textWidth(solar, 8) + display_.textWidth("kW", 4) + 6 <= right - left ? 8 : 6;
+  number(solar, "kW", left, readings.y + 7, ink, valueFont);
+
+  const int summaryY = readings.y + 92;
+  const int rowHeight = (readings.bottom() - summaryY - 9) / 3;
+  char energy[18];
+  formatEnergy(energy, sizeof(energy), data.producedTenths);
+  const int grid = data.gridWatts();
+  const char *labels[] = {"Today", "Load", grid > 0 ? "Grid export" : grid < 0 ? "Grid import" : "Grid"};
+  for (int row = 0; row < 3; ++row) {
+    const int y = summaryY + row * rowHeight;
+    if (row == 0) display_.fillRect(left, y, right - left, 2, ink);
+    text(labels[row], left, y + rowHeight / 2, 4, ML_DATUM, ink);
+    char watts[18];
+    if (row != 0) formatWatts(watts, sizeof(watts), row == 1 ? data.loadWatts() : abs(grid));
+    bold(row == 0 ? energy : watts, right, y + rowHeight / 2, MR_DATUM, ink);
+  }
+
+  bold("Home Assistant", house.x, house.y + 7, TL_DATUM, TFT_BLACK, true);
+  compactBold(liveDemo ? "Demo" : "Sample", house.right(), house.y + 25, MR_DATUM);
+  const char *entityLabels[] = {"Living room", "Front door", "Hall light", "EV charger"};
+  char charger[18];
+  if (data.chargerWatts()) formatWatts(charger, sizeof(charger), data.chargerWatts());
+  else snprintf(charger, sizeof(charger), "%s", data.evCharging ? "PV idle" : "Stopped");
+  const char *values[] = {"22.8 C", "Closed", "On", charger};
+  const int top = house.y + 48;
+  const int tileHeight = (house.bottom() - top) / 2;
+  display_.fillRect(house.x, top, house.w, 2, TFT_BLACK);
+  display_.drawFastHLine(house.x, top + tileHeight, house.w, TFT_BLACK);
+  display_.drawFastVLine(house.x + house.w / 2, top, tileHeight * 2, TFT_BLACK);
+  for (int index = 0; index < 4; ++index) {
+    const Box tile = column({house.x, top + index / 2 * tileHeight, house.w, tileHeight}, index % 2, 2, 0);
+    homeIcon(index, tile.x + 12, tile.y + 11);
+    text(entityLabels[index], tile.x + 12, tile.y + 44, 4);
+    display_.setFreeFont(&FreeSansBold18pt7b);
+    display_.setTextSize(1);
+    const bool fits = display_.textWidth(values[index], 1) <= tile.w - 24;
+    display_.setFreeFont();
+    bold(values[index], tile.x + 12, tile.y + tile.h * 3 / 4, ML_DATUM, TFT_BLACK, fits);
+  }
+}
+
+void DashboardUi::solar(const DashboardData &data, const ViewState &view) {
+  const Box tabs{body_.x, body_.y, portrait_ ? body_.w : 296, 43};
+  button(column(tabs, 0, 2, 5), "Power flow", view.solarView == SolarView::Flow, Action::SolarView, 0);
+  button(column(tabs, 1, 2, 5), "Today", view.solarView == SolarView::Today, Action::SolarView, 1);
+  const Box content{body_.x, tabs.bottom() + 11, body_.w, body_.bottom() - tabs.bottom() - 11};
+  if (view.solarView == SolarView::Flow) flow(content, data);
+  else today(content, data, view.history);
+}
+
+void DashboardUi::flow(Box area, const DashboardData &data) {
+  const Box source{area.x, area.y, portrait_ ? area.w : area.w * 39 / 100, portrait_ ? 189 : area.h};
+  const int grid = data.gridWatts();
+  struct Branch { const char *label; int watts; const char *status; bool visible; };
+  const Branch branches[] = {
+      {"Home load", data.homeWatts, nullptr, data.homeWatts > 0},
+      {"Backup load", data.backupWatts, nullptr, data.backupWatts > 0},
+      {"Home battery", data.batteryWatts, direction(data.batteryWatts, "Charging", "Discharging"), true},
+      {"EV charger", data.chargerWatts(), data.chargerStatus(), data.chargerWatts() > 0},
+      {"Grid", grid, direction(grid, "Exporting", "Importing"), true},
+  };
+  display_.fillRoundRect(source.x, source.y, source.w, source.h, 8, gray(kDarkGray, TFT_BLACK));
+  const Box a = inset(source, 14);
+  char solar[14];
+  snprintf(solar, sizeof(solar), "%d.%02d", data.solarWatts / 1000, (data.solarWatts % 1000) / 10);
+  text("Solar now", a.x, a.y, 4, TL_DATUM, white());
+  number(solar, "kW", a.x, a.y + 31, white());
+  const char *gridLabel = grid > 0 ? "Grid export" : grid < 0 ? "Grid import" : "Grid idle";
+  if (portrait_) {
+    const Box totals{a.x, a.bottom() - 61, a.w, 61};
+    const Box load = column(totals, 0, 2, 12);
+    const Box exchange = column(totals, 1, 2, 12);
+    display_.drawFastHLine(a.x, totals.y, a.w, white());
+    text("Total load", load.x, load.y + 5, 4, TL_DATUM, white());
+    text(gridLabel, exchange.x, exchange.y + 5, 4, TL_DATUM, white());
+    power(data.loadWatts(), load.x, load.y + 34, TL_DATUM, white());
+    power(abs(grid), exchange.x, exchange.y + 34, TL_DATUM, white());
+  } else {
+    const int y = a.bottom() - 94;
+    display_.drawFastHLine(a.x, y, a.w, white());
+    text("Total load", a.x, y + 8, 4, TL_DATUM, white());
+    power(data.loadWatts(), a.right(), y + 10, TR_DATUM, white());
+    compactBold("Home, backup & EV", a.x, y + 41, ML_DATUM, white());
+    display_.drawFastHLine(a.x, y + 52, a.w, white());
+    text(gridLabel, a.x, y + 61, 4, TL_DATUM, white());
+    power(abs(grid), a.right(), y + 61, TR_DATUM, white());
+  }
+
+  int visible = 0;
+  for (const auto &branch : branches) if (branch.visible) ++visible;
+  const int rail = portrait_ ? area.x + 5 : source.right() + 24;
+  const int x = rail + 22;
+  const int y = portrait_ ? source.bottom() + 11 : area.y;
+  const int rowHeight = std::min(portrait_ ? 73 : 65, (area.bottom() - y) / visible);
+  const int first = y + rowHeight / 2;
+  const int last = first + (visible - 1) * rowHeight;
+  display_.drawFastVLine(rail, portrait_ ? source.bottom() : first, last - (portrait_ ? source.bottom() : first) + 1, TFT_BLACK);
+  if (!portrait_) display_.drawFastHLine(source.right(), y + visible * rowHeight / 2, rail - source.right() + 1, TFT_BLACK);
+  int row = 0;
+  for (const auto &branch : branches) {
+    if (!branch.visible) continue;
+    const bool isBattery = &branch == &branches[2];
+    const bool isGrid = &branch == &branches[4];
+    const bool towardSource = (isGrid && grid < 0) || (isBattery && data.batteryWatts < 0);
+    const int mid = first + row * rowHeight;
+    display_.drawFastHLine(rail, mid, x - rail - 3, TFT_BLACK);
+    const int arrow = towardSource ? rail + 3 : x - 4;
+    if (branch.watts) {
+      const int tail = arrow + (towardSource ? 4 : -4);
+      display_.drawLine(tail, mid - 3, arrow, mid, TFT_BLACK);
+      display_.drawLine(tail, mid + 3, arrow, mid, TFT_BLACK);
+    }
+    const int textY = (branch.status || isBattery) ? mid - 8 : mid;
+    text(branch.label, x, textY, 4, ML_DATUM);
+    power(abs(branch.watts), area.right() - 3, textY, MR_DATUM);
+    if (branch.status) compactBold(branch.status, area.right() - 3, mid + 16, MR_DATUM);
+    if (isBattery) {
+      const int iconX = x + display_.textWidth(branch.label, 4) + 11;
+      batteryIcon(data.homeBatterySoc, iconX, textY - 10, 40, TFT_BLACK, white());
+      percentage(data.homeBatterySoc, iconX + 48, textY, 4, ML_DATUM, TFT_BLACK);
+    }
+    if (++row < visible) display_.drawFastHLine(x, y + row * rowHeight, area.right() - x, TFT_BLACK);
+  }
+}
+
+void DashboardUi::today(Box area, const DashboardData &data, History history) {
+  const Box totals{area.x, area.y, portrait_ ? area.w : area.w / 3, portrait_ ? 159 : area.h};
+  const Box chart = portrait_
+      ? Box{area.x, totals.bottom() + kGap, area.w, area.bottom() - totals.bottom() - kGap}
+      : Box{totals.right() + 16, area.y, area.right() - totals.right() - 16, area.h};
+  display_.drawRoundRect(totals.x, totals.y, totals.w, totals.h, 7, TFT_BLACK);
+  const char *labels[] = {"Solar produced", "Total load", "Grid exported"};
+  const int values[] = {data.producedTenths, data.loadTenths, data.exportTenths};
+  char energy[18];
+  for (int index = 0; index < 3; ++index) {
+    const int y = totals.y + totals.h * (2 * index + 1) / 6;
+    formatEnergy(energy, sizeof(energy), values[index]);
+    text(labels[index], totals.x + 11, y - (portrait_ ? 0 : 15), 4, ML_DATUM);
+    text(energy, totals.right() - 11, y + (portrait_ ? 0 : 12), 4, MR_DATUM);
+    if (index < 2) display_.drawFastHLine(totals.x + 9, totals.y + totals.h * (index + 1) / 3,
+                                           totals.w - 18, TFT_BLACK);
+  }
+  text("Power history", chart.x, chart.y, 4);
+  text("kW", chart.right(), chart.y, 4, TR_DATUM);
+  const Box plot{chart.x + 25, chart.y + 37, chart.w - 25, chart.h - 117};
+  for (int tick = 0; tick < 3; ++tick) {
+    const int y = plot.y + tick * plot.h / 2;
+    text(tick == 0 ? "8" : tick == 1 ? "4" : "0", plot.x - 4, y, 4, MR_DATUM);
+    display_.drawFastHLine(plot.x, y, plot.w, gray(kLightGray, TFT_BLACK));
+  }
+  for (int index = 0; index < kHistoryPoints; ++index) {
+    const Box bar = column(plot, index, kHistoryPoints, 2);
+    const int height = kHistoryWatts[static_cast<int>(history)][index] * plot.h / 8000;
+    if (height) display_.fillRect(bar.x, bar.bottom() - height, bar.w, height, gray(kDarkGray, TFT_BLACK));
+  }
+  text("06:00", plot.x, plot.bottom() + 3, 4);
+  text("14:32", plot.right(), plot.bottom() + 3, 4, TR_DATUM);
+  const Box metric{chart.x, chart.bottom() - 42, chart.w, 42};
+  const char *names[] = {"Solar", "Load", "Export"};
+  for (int index = 0; index < 3; ++index) {
+    button(column(metric, index, 3, 5), names[index], static_cast<int>(history) == index, Action::History, index);
+  }
+}
+
+void DashboardUi::ev(const DashboardData &data) {
+  const Box session{body_.x, body_.y, portrait_ ? body_.w : body_.w / 2, portrait_ ? 287 : body_.h};
+  const Box controls = portrait_
+      ? Box{body_.x, session.bottom() + kGap, body_.w, body_.bottom() - session.bottom() - kGap}
+      : Box{session.right() + kGap, body_.y, body_.right() - session.right() - kGap, body_.h};
+  display_.fillRoundRect(session.x, session.y, session.w, session.h, 8, gray(kDarkGray, TFT_BLACK));
+  const Box a = inset(session, 16);
+  char amps[8];
+  snprintf(amps, sizeof(amps), "%u A", static_cast<unsigned>(data.chargerAmps()));
+  text(data.chargerStatus(), a.x, a.y, 4, TL_DATUM, white());
+  text(amps, a.right(), a.y, 4, TR_DATUM, white());
+  char live[14];
+  snprintf(live, sizeof(live), "%d.%02d", data.chargerWatts() / 1000, (data.chargerWatts() % 1000) / 10);
+  number(live, "kW", a.x, a.y + 43, white(), 8);
+  display_.drawFastHLine(a.x, a.bottom() - 100, a.w, white());
+  char energy[18];
+  formatEnergy(energy, sizeof(energy), data.evSessionTenths);
+  const char *labels[] = {"Session energy", "Started", "Elapsed"};
+  const char *values[] = {energy, "12:31", "2 h 01 min"};
+  for (int index = 0; index < 3; ++index) {
+    const int y = a.bottom() - 91 + index * 29;
+    text(labels[index], a.x, y, 4, TL_DATUM, white());
+    text(values[index], a.right(), y, 4, TR_DATUM, white());
+  }
+
+  text("Charge mode", controls.x + 2, controls.y + 3, 4);
+  const Box modes{controls.x, controls.y + 42, controls.w, 51};
+  button(column(modes, 0, 2, 6), "Normal", !data.evPvSurplus, Action::ChargeMode, 0);
+  button(column(modes, 1, 2, 6), "PV Surplus", data.evPvSurplus, Action::ChargeMode, 1);
+  snprintf(amps, sizeof(amps), "%u A", static_cast<unsigned>(data.evLimit));
+  const Box limit{controls.x, modes.bottom() + 14, controls.w, 51};
+  display_.drawRoundRect(limit.x, limit.y, limit.w, limit.h, 5, TFT_BLACK);
+  text("Current limit", limit.x + 11, limit.y + limit.h / 2, 4, ML_DATUM);
+  text(amps, limit.right() - 28, limit.y + limit.h / 2, 4, MR_DATUM);
+  compactBold(">", limit.right() - 10, limit.y + limit.h / 2, MR_DATUM);
+  add(limit, Action::EditCurrent);
+  button({limit.x, limit.bottom() + 13, limit.w, 53}, data.evCharging ? "Stop charging" : "Start charging",
+         true, Action::Charger);
+}
+
+void DashboardUi::settingsDots(Box pager, SettingsPage active) {
+  constexpr int targetWidth = 46;
+  const int center = pager.x + pager.w / 2;
+  for (int index = 0; index < 2; ++index) {
+    const Box target{center + (index - 1) * targetWidth, pager.y, targetWidth, pager.h};
+    const int x = target.x + target.w / 2;
+    const int y = target.y + target.h / 2;
+    if (index == static_cast<int>(active)) display_.fillCircle(x, y, 7, TFT_BLACK);
+    else {
+      display_.drawCircle(x, y, 7, TFT_BLACK);
+      display_.drawCircle(x, y, 6, TFT_BLACK);
+      add(target, Action::SettingsPage, index);
+    }
+  }
+}
+
+void DashboardUi::settingsPage(const DashboardData &data, const Settings &settings, const ViewState &view) {
+  constexpr int rowCount = 4;
+  const Box pager{body_.x, body_.bottom() - 38, body_.w, 38};
+  const int rowHeight = (pager.y - body_.y - 6) / rowCount;
+  for (int index = 1; index < rowCount; ++index) {
+    display_.drawFastHLine(body_.x, body_.y + index * rowHeight, body_.w, gray(kLightGray, TFT_BLACK));
+  }
+  const auto centerY = [&](int row) { return body_.y + row * rowHeight + rowHeight / 2; };
+  const auto label = [&](int row, const char *title, const char *hint = nullptr) {
+    const int y = centerY(row);
+    text(title, body_.x, portrait_ ? y - 40 : y - (hint ? 10 : 0), 4, ML_DATUM);
+    if (hint) {
+      compactBold(hint, portrait_ ? body_.right() : body_.x, portrait_ ? y - 40 : y + 18,
+                  portrait_ ? MR_DATUM : ML_DATUM);
+    }
+  };
+  const auto options = [&](int row, int width) {
+    const int y = centerY(row);
+    return portrait_ ? Box{body_.x, y - 15, body_.w, 60} : Box{body_.right() - width, y - 25, width, 50};
+  };
+
+  if (view.settingsPage == SettingsPage::Device) {
+    label(0, "Display");
+    if (settings.displayMode != DisplayMode::Monochrome) {
+      const int y = portrait_ ? centerY(0) - 48 : centerY(0) - 8;
+      const int left = portrait_ ? body_.right() - 92 : body_.x + 122;
+      for (uint8_t level = 0; level < 4; ++level) {
+        const int x = left + level * 23;
+        weatherShade({x, y, 21, 17}, level);
+        display_.drawRect(x, y, 21, 17, TFT_BLACK);
+      }
+    }
+    const Box displayModes = options(0, 396);
+    for (int index = 0; index < 3; ++index) {
+      button(column(displayModes, index, 3, 6), kDisplayModeNames[index],
+             index == static_cast<int>(settings.displayMode), Action::DisplayMode, index);
+    }
+
+    label(1, "Battery", "Standby in Fast mode");
+    const Box batteryActions = options(1, 396);
+    button(column(batteryActions, 0, 3, 6), "B&W saver", settings.batterySaver, Action::BatterySaver);
+    button(column(batteryActions, 1, 3, 6), "Auto standby", settings.autoStandby, Action::AutoStandby);
+    char period[12];
+    char sync[20];
+    formatStandbyPeriod(period, sizeof(period), settings.standbySeconds);
+    snprintf(sync, sizeof(sync), "Sync %s", period);
+    button(column(batteryActions, 2, 3, 6), sync, false, Action::EditStandbyPeriod);
+
+    label(2, "Rotation");
+    const Box rotation = options(2, 396);
+    for (int index = 0; index < 5; ++index) {
+      button(column(rotation, index, 5, 6), kRotationNames[index],
+             static_cast<int>(settings.rotation) == index, Action::Rotation, index);
+    }
+
+    label(3, "Sound");
+    const Box soundActions = options(3, 396);
+    button(column(soundActions, 0, 3, 6), "Touch beep", settings.touchBeep, Action::TouchBeep);
+    button(column(soundActions, 1, 3, 6), "Wake chime", settings.wakeChime, Action::WakeChime);
+    button(column(soundActions, 2, 3, 6), "Sleep chime", settings.sleepChime, Action::SleepChime);
+  } else {
+    label(0, "Network");
+    button(options(0, 204), "Wi-Fi setup", false, Action::WifiSetup);
+
+    label(1, "Sample weather");
+    button(options(1, 204), kWeather[static_cast<int>(data.weather)].name, false, Action::Weather);
+
+    label(2, "Sample data");
+    const Box sampleActions = options(2, 396);
+    button(column(sampleActions, 0, 3, 6), "Home", data.sampleHomeEnabled, Action::SampleLoad, 0);
+    button(column(sampleActions, 1, 3, 6), "Backup", data.sampleBackupEnabled, Action::SampleLoad, 1);
+    button(column(sampleActions, 2, 3, 6), "Live demo", view.liveDemo, Action::LiveDemo);
+
+    label(3, "Sleep & wake", "Hold Up + Down for 2 seconds");
+    const Box sleepActions = options(3, 340);
+    button(column(sleepActions, 0, 2, 6), "Motion wake", settings.motionWake, Action::MotionWake);
+    button(column(sleepActions, 1, 2, 6), "Sleep now", false, Action::Sleep);
+  }
+  settingsDots(pager, view.settingsPage);
+}
+
+void DashboardUi::standbyPeriodPicker(uint16_t seconds) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int width = std::min(410, width_ - 40);
+  constexpr int height = 220;
+  const Box dialog{(width_ - width) / 2, (height_ - height) / 2, width, height};
+  add(dialog, Action::None, 0, false);
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box a = inset(dialog, 14);
+  text("Standby update period", a.x, a.y, 4);
+  for (size_t i = 0; i < sizeof(kStandbyPeriodsSeconds) / sizeof(kStandbyPeriodsSeconds[0]); ++i) {
+    char period[12];
+    formatStandbyPeriod(period, sizeof(period), kStandbyPeriodsSeconds[i]);
+    const Box row{a.x, a.y + 40 + static_cast<int>(i / 3) * 52, a.w, 46};
+    button(column(row, i % 3, 3, 6), period, kStandbyPeriodsSeconds[i] == seconds, Action::StandbyPeriod, i);
+  }
+  button({a.right() - 106, a.bottom() - 42, 106, 42}, "Cancel", false, Action::Close);
+}
+
+void DashboardUi::currentPicker(const DashboardData &data, uint8_t current) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int w = std::min(380, width_ - 40);
+  const Box dialog{(width_ - w) / 2, (height_ - 233) / 2, w, 233};
+  add(dialog, Action::None, 0, false);
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box a = inset(dialog, 14);
+  text("Current limit", a.x, a.y, 4);
+  for (int index = 0; index < 5; ++index) {
+    char label[8];
+    snprintf(label, sizeof(label), "%u A", static_cast<unsigned>(kCurrentPresets[index]));
+    button(column({a.x, a.y + 36 + index / 3 * 56, a.w, 50}, index % 3, 3, 6), label,
+           current == kCurrentPresets[index], Action::PickCurrent, kCurrentPresets[index]);
+  }
+  const Box actions{a.x, a.bottom() - 47, a.w, 47};
+  button(column(actions, 0, 2, 6), "Cancel", false, Action::Close);
+  button(column(actions, 1, 2, 6), "Apply limit", current != data.evLimit,
+         Action::ApplyCurrent, 0, current != data.evLimit);
+}
+
+void DashboardUi::chargeConfirmation(const DashboardData &data, bool start) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int w = std::min(410, width_ - 32);
+  const int h = 145;
+  // Keep the confirm button away from the charging button that opened the dialog.
+  const int y = portrait_ ? (height_ - h) / 2 : body_.y + 12;
+  const Box dialog{(width_ - w) / 2, y, w, h};
+  add(dialog, Action::None, 0, false);
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box content = inset(dialog, 13);
+
+  bold(start ? "Start charging?" : "Stop charging?", content.x, content.y, TL_DATUM, TFT_BLACK, true);
+  char details[44] = "Sample EV charger";
+  if (start) {
+    snprintf(details, sizeof(details), "%s, %u A limit", data.evPvSurplus ? "PV Surplus" : "Normal",
+             static_cast<unsigned>(data.evLimit));
+  }
+  text(details, content.x, content.y + 40, 4);
+  const Box actions{content.x, content.bottom() - 48, content.w, 48};
+  button(column(actions, 0, 2, 8), "Cancel", false, Action::Close);
+  button(column(actions, 1, 2, 8), start ? "Start charging" : "Stop charging", true, Action::ConfirmCharge);
+}
+
+void DashboardUi::outlook(Weather weather) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const Box panel{weatherButton_.right() - 365, weatherButton_.bottom(), 365, 183};
+  add(panel, Action::None, 0, false);
+  display_.fillRoundRect(panel.x, panel.y, panel.w, panel.h, 6, white());
+  display_.drawRoundRect(panel.x, panel.y, panel.w, panel.h, 6, TFT_BLACK);
+  const auto &detail = kWeather[static_cast<int>(weather)];
+  text("Solar outlook", panel.x + 12, panel.y + 10, 4);
+  if (detail.cloudCover >= 0) {
+    text("Cloud cover now", panel.x + 12, panel.y + 56, 4, ML_DATUM);
+    percentage(detail.cloudCover, panel.right() - 12, panel.y + 56, 4, MR_DATUM, TFT_BLACK);
+  } else {
+    text(detail.currentConditions, panel.x + 12, panel.y + 43, 4);
+  }
+  text(detail.outlookLine1, panel.x + 12, panel.y + 72, 4);
+  text(detail.outlookLine2, panel.x + 12, panel.y + 99, 4);
+  button({panel.right() - 106, panel.bottom() - 49, 96, 42}, "Close", false, Action::Close);
+}
+
+void DashboardUi::wifiSetup(const WifiSetupView &wifi) {
+  const int w = std::min(750, width_ - 20);
+  const Box a{(width_ - w) / 2, (height_ - 428) / 2, w, 428};
+  const auto control = [this](Box area, const char *label, WifiControl action, bool selected = false) {
+    button(area, label, selected, Action::WifiOption, static_cast<uint8_t>(action));
+  };
+  const auto screenName = [this](const char *name, char (&label)[33], int maxWidth) {
+    size_t i = 0;
+    while (i < sizeof(label) - 1 && name[i]) {
+      label[i] = name[i] >= ' ' && name[i] <= '~' ? name[i] : '?';
+      ++i;
+    }
+    label[i] = '\0';
+    display_.setFreeFont(&FreeSansBold12pt7b);
+    while (i && display_.textWidth(label, 1) > maxWidth) label[--i] = '\0';
+    display_.setFreeFont();
+  };
+  const Box footer{a.x, a.bottom() - 49, a.w, 49};
+  if (wifi.stage == WifiStage::Scanning || wifi.stage == WifiStage::Connecting) {
+    text(wifi.stage == WifiStage::Scanning ? "Finding Wi-Fi networks" : "Connecting to Wi-Fi", a.x, a.y, 4);
+    if (wifi.stage == WifiStage::Connecting) {
+      char name[33];
+      screenName(wifi.ssid, name, a.w);
+      bold(name, a.x, a.y + 63, TL_DATUM);
+    }
+    control({a.x, footer.y, 120, footer.h}, "Cancel", WifiControl::Back);
+    return;
+  }
+  if (wifi.stage == WifiStage::FeedMissing) {
+    text("Wi-Fi connected", a.x, a.y, 4);
+    text("Sample feed unavailable", a.x, a.y + 59, 4);
+    compactBold("Keep the feed running on a PC on this network.", a.x, a.y + 102, TL_DATUM);
+    control(column(footer, 0, 2, 6), "Done", WifiControl::Done);
+    control(column(footer, 1, 2, 6), "Find feed again", WifiControl::Retry, true);
+    return;
+  }
+  if (wifi.stage == WifiStage::Networks) {
+    text("Choose a Wi-Fi network", a.x, a.y, 4);
+    if (wifi.message) compactBold(wifi.message, a.x, a.y + 43, TL_DATUM);
+    else if (!wifi.count) compactBold("No networks found", a.x, a.y + 43, TL_DATUM);
+    const int first = wifi.page * kWifiNetworksPerPage;
+    for (int row = 0; row < kWifiNetworksPerPage && first + row < wifi.count; ++row) {
+      const int index = first + row;
+      const auto &network = wifi.networks[index];
+      const Box line{a.x, a.y + 60 + row * 58, a.w, 52};
+      char name[33];
+      screenName(network.ssid, name, line.w - 125);
+      char signal[24];
+      snprintf(signal, sizeof(signal), network.secured ? "%d dBm" : "Open  %d dBm", network.rssi);
+      display_.drawRoundRect(line.x, line.y, line.w, line.h, 6, TFT_BLACK);
+      bold(name, line.x + 10, line.y + line.h / 2, ML_DATUM);
+      compactBold(signal, line.right() - 10, line.y + line.h / 2, MR_DATUM);
+      add(line, Action::WifiNetwork, index);
+    }
+    const Box pages{a.x, footer.y - 56, a.w, 46};
+    if (wifi.page) control({a.x, pages.y, 104, pages.h}, "Previous", WifiControl::Previous);
+    if (first + kWifiNetworksPerPage < wifi.count) control({a.right() - 104, pages.y, 104, pages.h}, "Next", WifiControl::Next);
+    control(column(footer, 0, 3, 6), "Cancel", WifiControl::Back);
+    control(column(footer, 1, 3, 6), "Hidden", WifiControl::Hidden);
+    control(column(footer, 2, 3, 6), "Scan again", WifiControl::Scan, true);
+    return;
+  }
+
+  const bool naming = wifi.stage == WifiStage::HiddenName;
+  text(naming ? "Hidden network name" : "Enter Wi-Fi password", a.x, a.y, 4);
+  if (!naming) {
+    char name[33];
+    screenName(wifi.ssid, name, a.w);
+    compactBold(name, a.x, a.y + 38, TL_DATUM);
+  }
+  const Box entry{a.x, a.y + 59, a.w - (naming ? 73 : 147), 51};
+  display_.drawRoundRect(entry.x, entry.y, entry.w, entry.h, 6, TFT_BLACK);
+  char input[25];
+  const size_t length = strlen(wifi.input);
+  const size_t count = std::min(length, sizeof(input) - 1);
+  if (wifi.reveal || naming) strlcpy(input, wifi.input + length - count, sizeof(input));
+  else {
+    memset(input, '*', count);
+    input[count] = '\0';
+  }
+  const char *visible = input;
+  display_.setFreeFont(&FreeSansBold9pt7b);
+  while (*visible && display_.textWidth(visible, 1) > entry.w - 20) ++visible;
+  display_.setFreeFont();
+  compactBold(visible, entry.x + 10, entry.y + entry.h / 2, ML_DATUM);
+  if (!naming) control({entry.right() + 5, entry.y, 69, entry.h}, wifi.reveal ? "Hide" : "Show", WifiControl::Reveal);
+  control({a.right() - 68, entry.y, 68, entry.h}, "Clear", WifiControl::Clear);
+  if (wifi.message) compactBold(wifi.message, a.x, a.y + 116, TL_DATUM);
+
+  const char *const letters[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
+  const char *const symbols[] = {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"};
+  const auto rows = wifi.symbols ? symbols : letters;
+  for (int row = 0; row < 4; ++row) {
+    const int keys = strlen(rows[row]);
+    const int rowWidth = a.w * keys / 10;
+    const Box rowArea{(width_ - rowWidth) / 2, a.y + 139 + row * 56, rowWidth, 53};
+    for (int index = 0; index < keys; ++index) {
+      char key = rows[row][index];
+      if (wifi.uppercase && key >= 'a' && key <= 'z') key += 'A' - 'a';
+      const char label[] = {key, '\0'};
+      const Box tap = column(rowArea, index, keys, 0);
+      const Box cap{tap.x + 2, tap.y, tap.w - 4, tap.h};
+      button(cap, label, false, Action::WifiKey, key, true, tap);
+    }
+  }
+  control(column(footer, 0, 6, 4), "Back", WifiControl::Back);
+  control(column(footer, 1, 6, 4), "Shift", WifiControl::Shift, wifi.uppercase);
+  control(column(footer, 2, 6, 4), "#+=", WifiControl::Symbols, wifi.symbols);
+  control(column(footer, 3, 6, 4), "Space", WifiControl::Space);
+  control(column(footer, 4, 6, 4), "Delete", WifiControl::Erase);
+  control(column(footer, 5, 6, 4), naming ? "Next" : "Connect", WifiControl::Accept, true);
+}
+
+void DashboardUi::paint(const DashboardData &data, const Settings &settings, const ViewState &view,
+                        const WifiSetupView &wifi) {
+  width_ = display_.width();
+  height_ = display_.height();
+  portrait_ = height_ > width_;
+  grayscale_ = settings.displayMode == DisplayMode::Gray4;
+  fastDisplay_ = settings.displayMode == DisplayMode::Fast;
+  body_ = {kMargin, kContentTop, width_ - 2 * kMargin, height_ - kContentTop - 63};
+  count_ = 0;
+  auto &panel = static_cast<Panel_EPaper &>(display_.panel());
+  if (!panel.frameBuffer()) return;
+  // Gray4 packs two shade indexes per byte, while monochrome packs eight pixels.
+  memset(panel.frameBuffer(), grayscale_ ? 0x33 : 0xFF, panel.frameBufferSize());
+  if (view.modal == Modal::WifiSetup) wifiSetup(wifi);
+  else {
+    header(data, view.sleeping);
+    navigation(view.page);
+    switch (view.page) {
+      case Page::Home: home(data, view.liveDemo); break;
+      case Page::Solar: solar(data, view); break;
+      case Page::Ev: ev(data); break;
+      case Page::Settings: settingsPage(data, settings, view); break;
+    }
+    if (view.modal == Modal::Outlook) outlook(data.weather);
+    if (view.modal == Modal::CurrentLimit) currentPicker(data, view.draftAmps);
+    if (view.modal == Modal::StandbyPeriod) standbyPeriodPicker(settings.standbySeconds);
+    if (view.modal == Modal::ConfirmStartCharge || view.modal == Modal::ConfirmStopCharge) {
+      chargeConfirmation(data, view.modal == Modal::ConfirmStartCharge);
+    }
+  }
+  if (view.sleeping) {
+    const Box label{kMargin, height_ - 50, width_ - 2 * kMargin, 41};
+    display_.fillRoundRect(label.x, label.y, label.w, label.h, 5, TFT_BLACK);
+    text("Sleep  /  Press a side button", width_ / 2, label.y + label.h / 2,
+         4, MC_DATUM, white());
+  }
+  const TouchTarget focus = target(view.focused);
+  if (focus.focusable) {
+    const Box b = focus.box;
+    display_.drawRoundRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4, 6, TFT_BLACK);
+  }
+}

@@ -1,0 +1,146 @@
+#pragma once
+
+#include <stdint.h>
+
+enum class Page : uint8_t { Home, Solar, Ev, Settings };
+enum class SettingsPage : uint8_t { Device, More };
+enum class SolarView : uint8_t { Flow, Today };
+enum class History : uint8_t { Production, Load, Export };
+enum class Rotation : uint8_t { Degrees0, Degrees90, Degrees180, Degrees270, Auto };
+enum class DisplayMode : uint8_t { Monochrome, Fast, Gray4 };
+enum class Weather : uint8_t { Sunny, PartlyCloudy, Cloudy, LightRain, Rain, Thunder, Fog, Snow, Count };
+
+struct WeatherDetail {
+  const char *name;
+  int8_t cloudCover;
+  const char *currentConditions;
+  const char *outlookLine1;
+  const char *outlookLine2;
+};
+
+constexpr WeatherDetail kWeather[] = {
+    {"Sunny", 12, nullptr, "Clear skies favor steady", "solar production."},
+    {"Partly cloudy", 48, nullptr, "More clouds by 16:00", "may reduce solar output."},
+    {"Cloudy", 92, nullptr, "Persistent clouds may", "keep production lower."},
+    {"Light rain", 84, nullptr, "Passing showers may", "cause short dips in output."},
+    {"Rain", 97, nullptr, "Rain clouds may limit", "production this afternoon."},
+    {"Thunderstorms", 98, nullptr, "Passing storms may", "cause sharp dips in output."},
+    {"Fog", -1, "Low visibility now", "Production may rise", "if the fog clears."},
+    {"Snow", -1, "Snow showers now", "Snow on the panels", "may reduce production."},
+};
+
+constexpr uint8_t kCurrentPresets[] = {6, 8, 10, 13, 16};
+constexpr int kHistoryPoints = 14;
+constexpr int kSampleSolarWatts = 6180;
+constexpr int kSampleHomeWatts = 900;
+constexpr int kSampleBackupWatts = 360;
+constexpr int kSampleBatteryWatts = 820;
+constexpr int kSampleBatterySoc = 64;
+constexpr uint8_t kSampleEvRequestAmps = 16;
+
+struct DashboardData {
+  int solarWatts = kSampleSolarWatts;
+  int homeWatts = kSampleHomeWatts;    // Main circuits, excluding the separately measured loads.
+  int backupWatts = kSampleBackupWatts;
+  int batteryWatts = kSampleBatteryWatts; // Positive while charging, negative while discharging.
+  int homeBatterySoc = kSampleBatterySoc;
+  int stickyBatterySoc = -1;
+  char stickyDateTime[24] = "RTC not set";
+  char wifiSsid[33] = {};
+  int wifiRssi = 0;
+  bool sampleFeedOnline = false;
+  bool sampleHomeEnabled = true;
+  bool sampleBackupEnabled = true;
+  int producedTenths = 363;
+  int loadTenths = 292;
+  int exportTenths = 58;
+  int evSessionTenths = 74;
+  bool evCharging = true;
+  bool evPvSurplus = false;
+  uint8_t evLimit = 16;
+  uint8_t evRequestAmps = kSampleEvRequestAmps;
+  Weather weather = Weather::PartlyCloudy;
+
+  int chargerAmps() const {
+    if (!evCharging) return 0;
+    const int requested = evRequestAmps < evLimit ? evRequestAmps : evLimit;
+    if (!evPvSurplus) return requested;
+    // The sample charger is single phase at 230 V, with 6 A as its minimum.
+    const int surplusAmps = (solarWatts - homeWatts - backupWatts - batteryWatts) / 230;
+    if (surplusAmps < kCurrentPresets[0]) return 0;
+    return surplusAmps < requested ? surplusAmps : requested;
+  }
+  int chargerWatts() const { return chargerAmps() * 230; }
+  int loadWatts() const { return homeWatts + backupWatts + chargerWatts(); }
+  int gridWatts() const { return solarWatts - loadWatts() - batteryWatts; }
+  const char *chargerStatus() const {
+    if (!evCharging) return "Stopped";
+    return chargerAmps() ? "Charging" : "Waiting for surplus";
+  }
+};
+
+// Sample points in watts, with an identical scale for all three views.
+constexpr uint16_t kHistoryWatts[][kHistoryPoints] = {
+    {320, 640, 1440, 2000, 2800, 4080, 4960, 5760, 6400, 6720, 6320, 6080, 5920, 6180},
+    {1200, 1120, 1200, 1280, 1440, 1520, 1600, 4320, 4560, 4880, 4400, 4480, 4720, 4940},
+    {0, 0, 0, 0, 400, 1200, 1600, 1280, 1120, 960, 880, 800, 880, 420},
+};
+
+constexpr const char *kPageNames[] = {"Home", "Solar", "EV", "Settings"};
+constexpr const char *kRotationNames[] = {"0", "90", "180", "270", "Auto"};
+constexpr const char *kDisplayModeNames[] = {"B&W", "Fast", "Gray4"};
+constexpr uint16_t kDefaultStandbySeconds = 60;
+constexpr uint16_t kStandbyPeriodsSeconds[] = {30, 60, 120, 300, 600, 900};
+
+struct Settings {
+  Rotation rotation = Rotation::Degrees0;
+  bool batterySaver = true;
+  bool autoStandby = true;
+  uint16_t standbySeconds = kDefaultStandbySeconds;
+  bool motionWake = false;
+  DisplayMode displayMode = DisplayMode::Fast;
+  bool touchBeep = false;
+  bool wakeChime = false;
+  bool sleepChime = true;
+};
+
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod };
+
+struct WifiCandidate {
+  char ssid[33] = {};
+  int rssi = 0;
+  bool secured = true;
+};
+
+enum class WifiStage : uint8_t { Scanning, Networks, HiddenName, Password, Connecting, FeedMissing };
+enum class WifiControl : uint8_t {
+  Scan, Previous, Next, Hidden, Back, Shift, Symbols, Space, Erase, Clear, Reveal, Accept, Done, Retry
+};
+
+struct WifiSetupView {
+  WifiCandidate networks[16];
+  uint8_t count = 0;
+  uint8_t page = 0;
+  WifiStage stage = WifiStage::Scanning;
+  char ssid[33] = {};
+  char input[65] = {};
+  const char *message = nullptr;
+  bool secured = true;
+  bool hidden = false;
+  bool uppercase = false;
+  bool symbols = false;
+  bool reveal = false;
+};
+constexpr int kWifiNetworksPerPage = 4;
+
+struct ViewState {
+  Page page = Page::Home;
+  SettingsPage settingsPage = SettingsPage::Device;
+  SolarView solarView = SolarView::Flow;
+  History history = History::Production;
+  Modal modal = Modal::None;
+  uint8_t draftAmps = 16;
+  int focused = -1;
+  bool sleeping = false;
+  bool liveDemo = false;
+};
