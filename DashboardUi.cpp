@@ -717,7 +717,9 @@ void DashboardUi::settingsPage(const DashboardData &data, const Settings &settin
 
     label(3, "Sleep & wake", "Hold Up + Down for 2 seconds");
     const Box sleepActions = options(3, 340);
-    button(column(sleepActions, 0, 2, 6), "Motion wake", settings.motionWake, Action::MotionWake);
+    char wake[20];
+    snprintf(wake, sizeof(wake), "Wake: %s", kStandbyWakeNames[static_cast<int>(settings.standbyWake)]);
+    button(column(sleepActions, 0, 2, 6), wake, false, Action::EditStandbyWake);
     button(column(sleepActions, 1, 2, 6), "Sleep now", false, Action::Sleep);
   }
   settingsDots(pager, view.settingsPage);
@@ -741,6 +743,25 @@ void DashboardUi::standbyPeriodPicker(uint16_t seconds) {
     button(column(row, i % 3, 3, 6), period, kStandbyPeriodsSeconds[i] == seconds, Action::StandbyPeriod, i);
   }
   button({a.right() - 106, a.bottom() - 42, 106, 42}, "Cancel", false, Action::Close);
+}
+
+void DashboardUi::standbyWakePicker(StandbyWake wake) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int width = std::min(410, width_ - 40);
+  constexpr int height = 190;
+  const Box dialog{(width_ - width) / 2, (height_ - height) / 2, width, height};
+  add(dialog, Action::None, 0, false);
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box a = inset(dialog, 14);
+  text("Wake from auto standby", a.x, a.y, 4);
+  compactBold("Side buttons always wake", a.x, a.y + 39, TL_DATUM);
+  const Box row{a.x, a.y + 62, a.w, 52};
+  for (uint8_t i = 0; i < static_cast<uint8_t>(StandbyWake::Count); ++i) {
+    button(column(row, i, 3, 6), kStandbyWakeNames[i], i == static_cast<uint8_t>(wake), Action::StandbyWake, i);
+  }
+  button({a.right() - 106, a.bottom() - 40, 106, 40}, "Cancel", false, Action::Close);
 }
 
 void DashboardUi::currentPicker(const DashboardData &data, uint8_t current) {
@@ -949,6 +970,7 @@ void DashboardUi::paint(const DashboardData &data, const Settings &settings, con
     if (view.modal == Modal::Outlook) outlook(data.weather);
     if (view.modal == Modal::CurrentLimit) currentPicker(data, view.draftAmps);
     if (view.modal == Modal::StandbyPeriod) standbyPeriodPicker(settings.standbySeconds);
+    if (view.modal == Modal::StandbyWake) standbyWakePicker(settings.standbyWake);
     if (view.modal == Modal::ConfirmStartCharge || view.modal == Modal::ConfirmStopCharge) {
       chargeConfirmation(data, view.modal == Modal::ConfirmStartCharge);
     }

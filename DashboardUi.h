@@ -25,7 +25,7 @@ enum class Action : uint8_t {
   None, Page, SolarView, History, Outlook, Close, Charger, ChargeMode,
   EditCurrent, PickCurrent, ApplyCurrent, Rotation, BatterySaver, Weather, SampleLoad, Sleep, DisplayMode,
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
-  WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, MotionWake
+  WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake
 };
 
 struct TouchTarget {
@@ -83,6 +83,7 @@ class DashboardUi {
   void settingsPage(const DashboardData &data, const Settings &settings, const ViewState &view);
   void settingsDots(Box pager, SettingsPage active);
   void standbyPeriodPicker(uint16_t seconds);
+  void standbyWakePicker(StandbyWake wake);
   void currentPicker(const DashboardData &data, uint8_t current);
   void chargeConfirmation(const DashboardData &data, bool start);
   void outlook(Weather weather);

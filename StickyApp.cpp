@@ -8,6 +8,7 @@
 #include <panel/Panel_EPaper.h>
 #include <runtime/ProductCatalog.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "DashboardUi.h"
@@ -24,9 +25,21 @@ constexpr uint64_t kMotionWakeMask = 1ULL << kImuInterrupt;
 constexpr int kExternalPower = 9; // HIGH when USB power is present.
 constexpr int kTouchSda = 3;
 constexpr int kTouchScl = 2;
-constexpr int kTouchInterrupt = 21;
+constexpr gpio_num_t kTouchInterrupt = GPIO_NUM_21;
 constexpr int kTouchReset = 41;
 constexpr int kTouchEnable = 42;
+constexpr uint16_t kTouchCommand = 0x8040;
+constexpr uint16_t kTouchGestureCommand = 0x8046;
+constexpr uint16_t kTouchConfigStart = 0x8047;
+constexpr uint16_t kTouchGesturePulse = 0x8056;
+constexpr uint16_t kTouchGestureSwitches = 0x8075;
+constexpr uint16_t kTouchConfigChecksum = 0x80FF;
+constexpr uint16_t kTouchProductId = 0x8140;
+constexpr uint16_t kTouchGestureResult = 0x814B;
+constexpr uint16_t kTouchStatus = 0x814E;
+constexpr uint8_t kEnterTouchGestureMode = 0x08;
+constexpr uint8_t kTouchDoubleTap = 0xCC;
+constexpr uint8_t kTouchDoubleTapEnabled = 1U << 1; // Bit 1 of Gesture_Switch2.
 constexpr int kPowerHold = 45;
 constexpr int kPowerLock = 46;
 constexpr int kDisplayEnable = 47;
@@ -132,6 +145,9 @@ struct StandbySnapshot {
   uint8_t partialUpdates;
   bool testOnUsb;
   bool motionWakeArmed;
+  uint8_t touchGestureAddress;
+  bool retryTouchWake;
+  int64_t timerDeadlineUs;
   bool valid;
 };
 RTC_DATA_ATTR StandbySnapshot standbySnapshot{};
@@ -179,6 +195,7 @@ bool panelBaselinePending = false;
 bool testStandbyOnUsb = false;
 bool wasStandbyEligible = false;
 volatile bool standbyButtonPressed = false;
+volatile bool standbyTouchInterrupted = false;
 uint8_t detectedTouchAddress = 0;
 uint8_t baseRotation = 0;
 uint8_t buttonsUpOffset = 0;
@@ -232,11 +249,13 @@ void finishBuzzer() {
   stopBuzzer();
 }
 
-void initializePower() {
+void initializePower(bool keepTouchPowered) {
   // Set the next output levels before releasing holds from a deep-sleep boot.
   setOutput(kPowerHold, HIGH);
   setOutput(kPowerLock, HIGH);
   setOutput(kChargerEnable, LOW);
+  setOutput(kTouchEnable, keepTouchPowered ? HIGH : LOW);
+  setOutput(kTouchReset, keepTouchPowered ? HIGH : LOW);
   gpio_deep_sleep_hold_dis();
   for (int pin : kPowerPins) gpio_hold_dis(static_cast<gpio_num_t>(pin));
   setOutput(kMicEnable, LOW);
@@ -892,6 +911,8 @@ bool paint(bool cleaning, bool standbyRefresh = false) {
 }
 
 void initializeTouch() {
+  if (detectedTouchAddress) Wire.end();
+  detectedTouchAddress = 0;
   setOutput(kTouchEnable, HIGH);
   delay(250);
   if (touch.init(kTouchSda, kTouchScl, kTouchReset, kTouchInterrupt, 400000, &Wire) == CT_SUCCESS &&
@@ -916,7 +937,9 @@ void loadSettings() {
   if (rotation <= static_cast<uint8_t>(Rotation::Auto)) settings.rotation = static_cast<Rotation>(rotation);
   settings.batterySaver = preferences.getBool("batterySaver", true);
   settings.autoStandby = preferences.getBool("autoStandby", true);
-  settings.motionWake = preferences.getBool("motionWake", false);
+  const auto legacyWake = preferences.getBool("motionWake", false) ? StandbyWake::Motion : StandbyWake::Off;
+  const uint8_t wake = preferences.getUChar("standbyWake", static_cast<uint8_t>(legacyWake));
+  if (wake < static_cast<uint8_t>(StandbyWake::Count)) settings.standbyWake = static_cast<StandbyWake>(wake);
   const uint16_t standbySeconds = preferences.getUShort("standbySeconds", kDefaultStandbySeconds);
   for (uint16_t period : kStandbyPeriodsSeconds) {
     if (standbySeconds == period) settings.standbySeconds = period;
@@ -1001,9 +1024,16 @@ void activate(TouchTarget pressed) {
       settings.autoStandby = !settings.autoStandby;
       if (settingsReady) preferences.putBool("autoStandby", settings.autoStandby);
       break;
-    case Action::MotionWake:
-      settings.motionWake = !settings.motionWake;
-      if (settingsReady) preferences.putBool("motionWake", settings.motionWake);
+    case Action::EditStandbyWake:
+      view.modal = Modal::StandbyWake;
+      break;
+    case Action::StandbyWake:
+      if (view.modal != Modal::StandbyWake || pressed.value >= static_cast<uint8_t>(StandbyWake::Count)) return;
+      if (settings.standbyWake != static_cast<StandbyWake>(pressed.value)) {
+        settings.standbyWake = static_cast<StandbyWake>(pressed.value);
+        if (settingsReady) preferences.putUChar("standbyWake", pressed.value);
+      }
+      view.modal = Modal::None;
       break;
     case Action::EditStandbyPeriod:
       view.modal = Modal::StandbyPeriod;
@@ -1289,23 +1319,161 @@ void initializeButtons() {
   }
 }
 
-void holdSleepOutputs() {
+bool writeTouchRegisters(uint16_t reg, const uint8_t *values, size_t count) {
+  Wire.beginTransmission(detectedTouchAddress);
+  Wire.write(static_cast<uint8_t>(reg >> 8));
+  Wire.write(static_cast<uint8_t>(reg));
+  const size_t written = Wire.write(values, count);
+  return Wire.endTransmission() == 0 && written == count;
+}
+
+bool writeTouchRegister(uint16_t reg, uint8_t value) {
+  return writeTouchRegisters(reg, &value, 1);
+}
+
+bool configureDoubleTapInterrupt() {
+  uint8_t pulse;
+  uint8_t switches[2];
+  if (!readRegisters(Wire, detectedTouchAddress, kTouchGesturePulse, true, &pulse, 1) ||
+      !readRegisters(Wire, detectedTouchAddress, kTouchGestureSwitches, true, switches, sizeof(switches))) return false;
+
+  // Keep the normal report rate. A high nibble of F holds INT high until the gesture is read.
+  const uint8_t latchedPulse = pulse | 0xF0;
+  const uint8_t doubleTapOnly[] = {0, static_cast<uint8_t>((switches[1] & 0x80) | kTouchDoubleTapEnabled)};
+  if (latchedPulse == pulse && memcmp(switches, doubleTapOnly, sizeof(switches)) == 0) return true;
+
+  uint8_t config[kTouchConfigChecksum - kTouchConfigStart + 1];
+  constexpr size_t chunkSize = 32;
+  for (size_t offset = 0; offset < sizeof(config); offset += chunkSize) {
+    const size_t count = min(chunkSize, sizeof(config) - offset);
+    if (!readRegisters(Wire, detectedTouchAddress, kTouchConfigStart + offset, true, config + offset, count)) return false;
+  }
+  uint8_t sum = 0;
+  for (uint8_t value : config) sum += value;
+  if (sum != 0) {
+    Serial1.println("GT911 configuration checksum did not match");
+    return false;
+  }
+  config[kTouchGesturePulse - kTouchConfigStart] = latchedPulse;
+  memcpy(config + (kTouchGestureSwitches - kTouchConfigStart), doubleTapOnly, sizeof(doubleTapOnly));
+  sum = 0;
+  for (size_t i = 0; i < sizeof(config) - 1; ++i) sum += config[i];
+  const uint8_t commit[] = {static_cast<uint8_t>(-sum), 1};
+  if (!writeTouchRegister(kTouchGesturePulse, latchedPulse) ||
+      !writeTouchRegisters(kTouchGestureSwitches, doubleTapOnly, sizeof(doubleTapOnly)) ||
+      !writeTouchRegisters(kTouchConfigChecksum, commit, sizeof(commit))) return false;
+
+  delay(20);
+  return readRegisters(Wire, detectedTouchAddress, kTouchGesturePulse, true, &pulse, 1) && pulse == latchedPulse &&
+         readRegisters(Wire, detectedTouchAddress, kTouchGestureSwitches, true, switches, sizeof(switches)) &&
+         memcmp(switches, doubleTapOnly, sizeof(switches)) == 0;
+}
+
+bool takeTouchGesture(uint8_t &code) {
+  return detectedTouchAddress && readRegisters(Wire, detectedTouchAddress, kTouchGestureResult, true, &code, 1) &&
+         (!code || writeTouchRegister(kTouchGestureResult, 0));
+}
+
+bool armDoubleTapWake() {
+  if (!detectedTouchAddress) return false;
+
+  uint8_t id[4]{};
+  if (!readRegisters(Wire, detectedTouchAddress, kTouchProductId, true, id, sizeof(id))) {
+    Serial1.println("GT911 ID unreadable before standby");
+    return false;
+  }
+  if (memcmp(id, "GEST", sizeof(id)) != 0) {
+    if (!configureDoubleTapInterrupt() || !writeTouchRegister(kTouchStatus, 0)) {
+      Serial1.println("GT911 double-tap interrupt setup failed");
+      return false;
+    }
+    bool modeRequested = false;
+    for (int attempt = 0; attempt < 5 && !modeRequested; ++attempt) {
+      if (attempt) delay(10);
+      modeRequested = writeTouchRegister(kTouchGestureCommand, kEnterTouchGestureMode) &&
+                      writeTouchRegister(kTouchCommand, kEnterTouchGestureMode);
+    }
+    if (!modeRequested) {
+      Serial1.println("GT911 gesture command failed");
+      return false;
+    }
+  }
+
+  const uint32_t started = millis();
+  while (memcmp(id, "GEST", sizeof(id)) != 0) {
+    if (millis() - started >= 1000) {
+      Serial1.println("GT911 did not enter gesture mode");
+      return false;
+    }
+    delay(10);
+    readRegisters(Wire, detectedTouchAddress, kTouchProductId, true, id, sizeof(id));
+  }
+  // Check the actual RTC input used by EXT0. It must remain live during sleep.
+  if (rtc_gpio_init(kTouchInterrupt) != ESP_OK) return false;
+  rtc_gpio_set_direction(kTouchInterrupt, RTC_GPIO_MODE_INPUT_ONLY);
+  rtc_gpio_pullup_dis(kTouchInterrupt);
+  rtc_gpio_pulldown_en(kTouchInterrupt);
+  const uint32_t settleStarted = millis();
+  uint32_t lastHigh = settleStarted;
+  do {
+    const uint32_t now = millis();
+    if (rtc_gpio_get_level(kTouchInterrupt)) lastHigh = now;
+    else if (now - lastHigh >= 15 && esp_sleep_enable_ext0_wakeup(kTouchInterrupt, 1) == ESP_OK) return true;
+    delay(3);
+  } while (millis() - settleStarted < 150);
+  rtc_gpio_deinit(kTouchInterrupt);
+  pinMode(kTouchInterrupt, INPUT);
+  Serial1.println("GT911 wake interrupt did not settle low");
+  return false;
+}
+
+int64_t standbyTimeUs() {
+  // ESP32 system time includes deep sleep. Keep the original sync deadline if a gesture is rejected.
+  timeval now{};
+  gettimeofday(&now, nullptr);
+  return static_cast<int64_t>(now.tv_sec) * 1000000 + now.tv_usec;
+}
+
+void holdSleepOutputs(bool keepTouchPowered = false) {
   for (int pin : kPowerPins) {
-    setOutput(pin, pin == kPowerHold || pin == kPowerLock ? HIGH : LOW);
+    const bool keepHigh = pin == kPowerHold || pin == kPowerLock ||
+                          (keepTouchPowered && (pin == kTouchEnable || pin == kTouchReset));
+    setOutput(pin, keepHigh ? HIGH : LOW);
     gpio_hold_en(static_cast<gpio_num_t>(pin));
   }
   gpio_deep_sleep_hold_en();
 }
 
-void enterDeepSleep(bool keepMotionArmed = false) {
+[[noreturn]] void startDeepSleep(bool keepTouchPowered) {
+  holdSleepOutputs(keepTouchPowered);
+  Serial1.flush();
+  esp_deep_sleep_start();
+}
+
+void enterDeepSleep(bool keepMotionArmed = false, bool keepTouchPowered = false) {
   StickyNetwork::stop();
   if (!keepMotionArmed) setImuEnabled(false);
   display.end(); // Shut down the driver before removing power from the display.
   Wire.end();
   if (sensorBusReady) Wire1.end();
-  holdSleepOutputs();
-  Serial1.flush();
-  esp_deep_sleep_start();
+  startDeepSleep(keepTouchPowered);
+}
+
+void resumeAfterIgnoredGesture(bool touchReady) {
+  const int64_t remainingUs = standbySnapshot.timerDeadlineUs - standbyTimeUs();
+  if (remainingUs <= 1000 || !armSleepButtons(false) || esp_sleep_enable_timer_wakeup(remainingUs) != ESP_OK) {
+    initializeButtons();
+    return;
+  }
+  const bool touchArmed = touchReady && armDoubleTapWake();
+  if (!touchArmed) {
+    standbySnapshot.touchGestureAddress = 0;
+    standbySnapshot.retryTouchWake = true;
+  }
+  Wire.end();
+  Serial1.println(touchArmed ? "Ignored non-double-tap gesture. Returning to standby." :
+                              "Touch wake unavailable. Returning to standby with timer and buttons.");
+  startDeepSleep(touchArmed);
 }
 
 bool flushPendingPaint(bool standbyRefresh = false) {
@@ -1321,19 +1489,21 @@ void sleepAutomatically(bool afterTimerSync = false) {
       view.modal == Modal::WifiSetup || StickyNetwork::syncActive()) return;
   const uint32_t syncSeconds = testStandbyOnUsb ? kTestSyncSeconds : settings.standbySeconds;
   const uint32_t sleepMs = syncSeconds * 1000 - (afterTimerSync ? min(millis(), (syncSeconds - 1) * 1000UL) : 0);
-  if (esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(sleepMs) * 1000) != ESP_OK) {
+  const uint64_t sleepUs = static_cast<uint64_t>(sleepMs) * 1000;
+  if (esp_sleep_enable_timer_wakeup(sleepUs) != ESP_OK) {
     Serial1.println("Could not arm standby timer. Staying awake.");
     lastActivity = millis();
     return;
   }
-  bool motionArmed = settings.motionWake && armMotionWake();
+  const bool wantMotion = settings.standbyWake == StandbyWake::Motion;
+  bool motionArmed = wantMotion && armMotionWake();
   bool buttonsArmed = armSleepButtons(false, motionArmed ? kMotionWakeMask : 0);
   if (!buttonsArmed && motionArmed) {
     disarmMotionWake();
     motionArmed = false;
     buttonsArmed = armSleepButtons(false);
   }
-  if (settings.motionWake) Serial1.println(motionArmed ? "Motion wake armed" : "Motion wake unavailable; timer and buttons remain enabled");
+  if (wantMotion) Serial1.println(motionArmed ? "Motion wake armed" : "Motion wake unavailable; timer and buttons remain enabled");
   // A button pressed as automatic standby starts should wake the device.
   if (!buttonsArmed) {
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
@@ -1342,14 +1512,31 @@ void sleepAutomatically(bool afterTimerSync = false) {
     lastActivity = millis();
     return;
   }
+  bool touchArmed = false;
+  bool retryTouchWake = false;
+  if (settings.standbyWake == StandbyWake::DoubleTap) {
+    const bool recoveryAttempt = afterTimerSync && !detectedTouchAddress && standbySnapshot.retryTouchWake;
+    if (recoveryAttempt) initializeTouch();
+    touchArmed = armDoubleTapWake();
+    // If the controller could not be armed, let the next timer wake reset it once.
+    retryTouchWake = !touchArmed && !recoveryAttempt && (!afterTimerSync || detectedTouchAddress);
+    Serial1.println(touchArmed ? "Double-tap wake armed" : "Double-tap wake unavailable; timer and buttons remain enabled");
+  }
   standbySnapshot = {data, view, displayModeBeforeDemo, liveDemoStep, quarterTurns,
-                     partialUpdates, testStandbyOnUsb, motionArmed, true};
+                     partialUpdates, testStandbyOnUsb, motionArmed,
+                     touchArmed ? detectedTouchAddress : uint8_t{0},
+                     retryTouchWake,
+                     touchArmed ? standbyTimeUs() + static_cast<int64_t>(sleepUs) : 0, true};
   Serial1.printf("Auto standby: dashboard retained, timer %lu ms, side buttons armed\n", sleepMs);
-  enterDeepSleep(motionArmed);
+  enterDeepSleep(motionArmed, touchArmed);
 }
 
 void ARDUINO_ISR_ATTR noteStandbyButtonPress() {
   standbyButtonPressed = true;
+}
+
+void ARDUINO_ISR_ATTR noteStandbyTouchInterrupt() {
+  standbyTouchInterrupted = true;
 }
 
 void sleepNow() {
@@ -1387,10 +1574,12 @@ void sleepNow() {
 void stickySetup() {
   const auto wakeCause = esp_sleep_get_wakeup_cause();
   const bool externalWake = wakeCause == ESP_SLEEP_WAKEUP_EXT1;
+  const bool touchInterruptWake = standbySnapshot.valid && standbySnapshot.touchGestureAddress &&
+                                  wakeCause == ESP_SLEEP_WAKEUP_EXT0;
   const uint64_t wakePins = externalWake ? esp_sleep_get_ext1_wakeup_status() : 0;
   const bool motionWake = standbySnapshot.valid && standbySnapshot.motionWakeArmed &&
                           (wakePins & kMotionWakeMask) && !(wakePins & kButtonMask);
-  const bool buttonWake = externalWake && !motionWake;
+  bool buttonWake = externalWake && !motionWake;
   if (buttonWake && rearmWakeOnRelease) {
     // A key release only re-arms the wake inputs. Keep the screen and buzzer off.
     delay(kButtonDebounceMs);
@@ -1404,22 +1593,46 @@ void stickySetup() {
     }
   }
   rearmWakeOnRelease = false;
-  const bool fromStandby = standbySnapshot.valid && (externalWake || wakeCause == ESP_SLEEP_WAKEUP_TIMER);
-  const bool timerWake = fromStandby && wakeCause == ESP_SLEEP_WAKEUP_TIMER;
-  standbySnapshot.valid = false;
-  initializePower();
+  const bool fromStandby = standbySnapshot.valid && (externalWake || touchInterruptWake || wakeCause == ESP_SLEEP_WAKEUP_TIMER);
+  bool timerWake = fromStandby && wakeCause == ESP_SLEEP_WAKEUP_TIMER;
+  const uint8_t retainedTouch = fromStandby ? standbySnapshot.touchGestureAddress : 0;
+  initializePower(retainedTouch != 0);
   Serial1.begin(115200, SERIAL_8N1, 44, 43);
   initializeButtons();
   pinMode(kExternalPower, INPUT);
+  if (retainedTouch) {
+    rtc_gpio_deinit(kTouchInterrupt);
+    pinMode(kTouchInterrupt, INPUT);
+    if (Wire.begin(kTouchSda, kTouchScl, 400000)) {
+      Wire.setTimeOut(25);
+      detectedTouchAddress = retainedTouch;
+    }
+  }
+  uint8_t gestureCode = 0;
+  const bool touchReady = (touchInterruptWake || timerWake) && takeTouchGesture(gestureCode);
+  const bool doubleTapAtBoot = touchReady && gestureCode == kTouchDoubleTap;
+  bool doubleTapWake = doubleTapAtBoot;
+  if (touchInterruptWake) {
+    buttonWake = buttonHeld();
+    if (!doubleTapWake && !buttonWake && (standbySnapshot.testOnUsb || digitalRead(kExternalPower) == LOW)) {
+      resumeAfterIgnoredGesture(touchReady);
+      timerWake = true;
+    }
+  }
+  standbySnapshot.valid = false;
   Serial1.printf("ESPSticky sample dashboard. External power: %s\n", digitalRead(kExternalPower) ? "USB" : "battery");
   if (timerWake) {
     for (int pin : kButtons) attachInterrupt(pin, noteStandbyButtonPress, FALLING);
     if (buttonHeld()) standbyButtonPressed = true;
+    if (detectedTouchAddress) attachInterrupt(kTouchInterrupt, noteStandbyTouchInterrupt, RISING);
   }
   loadSettings();
-  if ((fromStandby && standbySnapshot.motionWakeArmed) || settings.motionWake) disarmMotionWake();
+  if ((fromStandby && standbySnapshot.motionWakeArmed) || settings.standbyWake == StandbyWake::Motion) disarmMotionWake();
   if (fromStandby) {
-    Serial1.println(timerWake ? "Standby wake: timer" : (motionWake ? "Standby wake: motion" : "Standby wake: side button"));
+    if (doubleTapWake) Serial1.println("Standby wake: double tap");
+    else if (timerWake) Serial1.println("Standby wake: timer");
+    else if (motionWake) Serial1.println("Standby wake: motion");
+    else if (buttonWake) Serial1.println("Standby wake: side button");
     data = standbySnapshot.data;
     view = standbySnapshot.view;
     liveDemoStep = standbySnapshot.demoStep;
@@ -1438,7 +1651,7 @@ void stickySetup() {
     data.homeWatts = retainedDemo.homeLoad ? kSampleHomeWatts : 0;
     data.backupWatts = retainedDemo.backupLoad ? kSampleBackupWatts : 0;
   }
-  if (buttonWake && settings.wakeChime) {
+  if ((buttonWake || doubleTapWake) && settings.wakeChime) {
     Serial1.println("Playing wake chime");
     playBuzzer(kWakeChime);
   }
@@ -1468,22 +1681,34 @@ void stickySetup() {
   readStickyBattery(now);
   readStickyClock(now);
   readStickyClimate(now);
-  if (timerWake && !standbyButtonPressed && !buttonHeld()) {
+  if (timerWake && !doubleTapWake && !standbyButtonPressed && !buttonHeld()) {
     if (useNetworkSamples()) {
       if (StickyNetwork::startSync()) {
         while (!standbyButtonPressed && !buttonHeld() &&
-               !StickyNetwork::pollSync(preferences, data, {digitalRead(kExternalPower) == LOW, true})) delay(20);
+               !StickyNetwork::pollSync(preferences, data, {digitalRead(kExternalPower) == LOW, true})) {
+          if (standbyTouchInterrupted) {
+            standbyTouchInterrupted = false;
+            doubleTapWake = takeTouchGesture(gestureCode) && gestureCode == kTouchDoubleTap;
+            if (doubleTapWake) break;
+          }
+          delay(20);
+        }
         StickyNetwork::stopSync();
       }
     } else advanceSampleReadings(now);
   }
   requestPaint(!previousMonoValid);
-  if (timerWake && !standbyButtonPressed && !buttonHeld() && autoStandbyOnBattery()) {
-    if (flushPendingPaint(true)) sleepAutomatically(true);
+  if (timerWake && !doubleTapWake && !standbyButtonPressed && !buttonHeld() && autoStandbyOnBattery()) {
+    if (flushPendingPaint(true)) {
+      doubleTapWake = takeTouchGesture(gestureCode) && gestureCode == kTouchDoubleTap;
+      if (!doubleTapWake) sleepAutomatically(true);
+    }
   }
   if (timerWake) {
     for (int pin : kButtons) detachInterrupt(pin);
-    if ((standbyButtonPressed || buttonHeld()) && settings.wakeChime) playBuzzer(kWakeChime);
+    if (detectedTouchAddress) detachInterrupt(kTouchInterrupt);
+    if (doubleTapWake && !doubleTapAtBoot) Serial1.println("Standby wake: double tap during timer update");
+    if (!doubleTapAtBoot && (doubleTapWake || standbyButtonPressed || buttonHeld()) && settings.wakeChime) playBuzzer(kWakeChime);
     standbyButtonPressed = false;
   }
   initializeTouch();

@@ -8,6 +8,7 @@ enum class SolarView : uint8_t { Flow, Today };
 enum class History : uint8_t { Production, Load, Export };
 enum class Rotation : uint8_t { Degrees0, Degrees90, Degrees180, Degrees270, Auto };
 enum class DisplayMode : uint8_t { Monochrome, Fast, Gray4 };
+enum class StandbyWake : uint8_t { Off, Motion, DoubleTap, Count };
 enum class Weather : uint8_t { Sunny, PartlyCloudy, Cloudy, LightRain, Rain, Thunder, Fog, Snow, Count };
 
 struct WeatherDetail {
@@ -91,6 +92,7 @@ constexpr uint16_t kHistoryWatts[][kHistoryPoints] = {
 constexpr const char *kPageNames[] = {"Home", "Solar", "EV", "Settings"};
 constexpr const char *kRotationNames[] = {"0", "90", "180", "270", "Auto"};
 constexpr const char *kDisplayModeNames[] = {"B&W", "Fast", "Gray4"};
+constexpr const char *kStandbyWakeNames[] = {"Off", "Motion", "Double tap"};
 constexpr uint16_t kDefaultStandbySeconds = 60;
 constexpr uint16_t kStandbyPeriodsSeconds[] = {30, 60, 120, 300, 600, 900};
 
@@ -99,14 +101,14 @@ struct Settings {
   bool batterySaver = true;
   bool autoStandby = true;
   uint16_t standbySeconds = kDefaultStandbySeconds;
-  bool motionWake = false;
+  StandbyWake standbyWake = StandbyWake::Off;
   DisplayMode displayMode = DisplayMode::Fast;
   bool touchBeep = false;
   bool wakeChime = false;
   bool sleepChime = true;
 };
 
-enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod };
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake };
 
 struct WifiCandidate {
   char ssid[33] = {};
