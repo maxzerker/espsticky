@@ -46,6 +46,8 @@ struct DashboardData {
   int homeBatterySoc = kSampleBatterySoc;
   int stickyBatterySoc = -1;
   char stickyDateTime[24] = "RTC not set";
+  int16_t stickyTemperatureTenths = 0;
+  int8_t stickyHumidity = -1;
   char wifiSsid[33] = {};
   int wifiRssi = 0;
   bool sampleFeedOnline = false;

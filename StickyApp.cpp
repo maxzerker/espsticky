@@ -45,6 +45,8 @@ constexpr uint8_t kImuInt1Routing = 0x5E;
 constexpr uint8_t kImuInt2Routing = 0x5F;
 constexpr uint8_t kBatteryGaugeAddress = 0x55;
 constexpr uint8_t kBatterySocRegister = 0x2C;
+constexpr uint8_t kSht40Address = 0x44;
+constexpr uint8_t kSht40Measure = 0xFD;
 constexpr uint8_t kRtcAddress = 0x51;
 constexpr uint8_t kRtcStopped = 0x20;
 constexpr uint8_t kRtcSecondsRegister = 0x02;
@@ -55,6 +57,7 @@ constexpr int kTapSlopPixels = 24;
 constexpr int kSettingsSwipePixels = 64;
 constexpr uint32_t kImuPollMs = 150;
 constexpr uint32_t kBatteryPollMs = 60000;
+constexpr uint32_t kClimatePollMs = 60000;
 constexpr uint32_t kLiveDemoIntervalMs = 5000;
 constexpr uint32_t kStandbyIdleMs = 30000;
 constexpr uint32_t kAwakeSyncSeconds = 60;
@@ -186,6 +189,7 @@ uint8_t partialUpdates = 0;
 uint32_t lastTouchPoll = 0;
 uint32_t lastImuPoll = 0;
 uint32_t lastBatteryPoll = 0;
+uint32_t nextClimatePoll = 0;
 uint32_t lastLiveDemoUpdate = 0;
 size_t liveDemoStep = 1; // The first idle sync should show a visible change.
 DisplayMode displayModeBeforeDemo = DisplayMode::Fast;
@@ -531,6 +535,48 @@ void readStickyBattery(uint32_t now) {
   requestPaint();
 }
 
+uint8_t sht40Checksum(const uint8_t *word) {
+  uint8_t crc = 0xFF;
+  for (int index = 0; index < 2; ++index) {
+    crc ^= word[index];
+    for (int bit = 0; bit < 8; ++bit) crc = (crc << 1) ^ ((crc & 0x80) ? 0x31 : 0);
+  }
+  return crc;
+}
+
+bool readSht40(uint8_t (&bytes)[6]) {
+  if (!ensureSensorBus()) return false;
+  Wire1.beginTransmission(kSht40Address);
+  Wire1.write(kSht40Measure);
+  if (Wire1.endTransmission() != 0) return false;
+  delay(10); // Wait for the SHT40's high-precision measurement, with no heater.
+  if (Wire1.requestFrom(kSht40Address, sizeof(bytes)) != sizeof(bytes)) return false;
+  for (uint8_t &byte : bytes) byte = Wire1.read();
+  return sht40Checksum(bytes) == bytes[2] && sht40Checksum(bytes + 3) == bytes[5];
+}
+
+void readStickyClimate(uint32_t now) {
+  if (display.width() <= display.height()) return;
+  nextClimatePoll = now + kClimatePollMs;
+
+  int temperature = 0;
+  int humidity = -1;
+  uint8_t bytes[6];
+  if (readSht40(bytes)) {
+    const uint32_t rawTemperature = (static_cast<uint32_t>(bytes[0]) << 8) | bytes[1];
+    const uint32_t rawHumidity = (static_cast<uint32_t>(bytes[3]) << 8) | bytes[4];
+    temperature = static_cast<int>((1750 * rawTemperature + 32767) / 65535) - 450;
+    humidity = constrain(static_cast<int>((125 * rawHumidity + 32767) / 65535) - 6, 0, 100);
+    Serial1.printf("Sticky SHT40: %.1f C, %d%% RH\n", temperature / 10.0, humidity);
+  } else {
+    Serial1.println("Sticky SHT40 unavailable");
+  }
+  if (temperature == data.stickyTemperatureTenths && humidity == data.stickyHumidity) return;
+  data.stickyTemperatureTenths = temperature;
+  data.stickyHumidity = humidity;
+  requestPaint();
+}
+
 int fromBcd(uint8_t value) {
   const int high = value >> 4;
   const int low = value & 0x0F;
@@ -731,8 +777,10 @@ void setLiveDemo(bool enabled, uint32_t now) {
 }
 
 void applyRotation(uint8_t turns) {
+  const bool wasPortrait = display.height() > display.width();
   quarterTurns = turns & 3;
   display.setRotation((baseRotation + quarterTurns) & 3);
+  if (wasPortrait && display.width() > display.height()) nextClimatePoll = millis();
   view.focused = -1;
   requestPaint();
   Serial1.printf("Display rotation %u deg, %d x %d\n", 90U * quarterTurns, display.width(), display.height());
@@ -1419,6 +1467,7 @@ void stickySetup() {
   uint32_t now = millis();
   readStickyBattery(now);
   readStickyClock(now);
+  readStickyClimate(now);
   if (timerWake && !standbyButtonPressed && !buttonHeld()) {
     if (useNetworkSamples()) {
       if (StickyNetwork::startSync()) {
@@ -1460,6 +1509,7 @@ void stickyLoop() {
   pollUsbCommands(now);
   if (static_cast<int32_t>(now - nextRtcPoll) >= 0) readStickyClock(now);
   if (now - lastBatteryPoll >= kBatteryPollMs) readStickyBattery(now);
+  if (display.width() > display.height() && static_cast<int32_t>(now - nextClimatePoll) >= 0) readStickyClimate(now);
   pollButtons(now);
   pollTouch(now);
   const bool standbyEligible = autoStandbyOnBattery();

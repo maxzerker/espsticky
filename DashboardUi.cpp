@@ -261,6 +261,24 @@ void DashboardUi::header(const DashboardData &data, bool sleeping) {
   const int iconX = right - 79;
   const int wifiRight = iconX - 12;
   bold(data.stickyDateTime, kMargin, y, ML_DATUM);
+  int wifiLeft = kMargin;
+  if (!portrait_ && data.stickyHumidity >= 0) {
+    const int tenths = data.stickyTemperatureTenths;
+    const int magnitude = abs(tenths);
+    char temperature[10];
+    snprintf(temperature, sizeof(temperature), "%s%d.%d", tenths < 0 ? "-" : "", magnitude / 10, magnitude % 10);
+    char climate[25];
+    snprintf(climate, sizeof(climate), "%s  C   %d%%", temperature, data.stickyHumidity);
+    display_.setTextSize(1);
+    display_.setFreeFont(&FreeSansBold12pt7b);
+    const int climateWidth = display_.textWidth(climate, 1);
+    const int climateLeft = (width_ - climateWidth) / 2;
+    const int degreeX = climateLeft + display_.textWidth(temperature, 1) + 5;
+    text(climate, climateLeft, y, 1, ML_DATUM);
+    display_.drawCircle(degreeX, y - 7, 2, TFT_BLACK);
+    display_.setFreeFont();
+    wifiLeft = climateLeft + climateWidth + 12;
+  }
   if (sleeping || !data.wifiSsid[0]) {
     compactBold(sleeping ? "Wi-Fi off" : "Wi-Fi setup", wifiRight, y, MR_DATUM);
   } else {
@@ -281,7 +299,14 @@ void DashboardUi::header(const DashboardData &data, bool sleeping) {
       compactBold(status, wifiRight, y + 10, MR_DATUM);
     } else {
       char network[56];
+      size_t length = strlen(name);
+      display_.setFreeFont(&FreeSansBold9pt7b);
       snprintf(network, sizeof(network), "%s  %s", name, status);
+      while (length && display_.textWidth(network, 1) > wifiRight - wifiLeft) {
+        name[--length] = '\0';
+        snprintf(network, sizeof(network), "%s%s%s", name, length ? "  " : "", status);
+      }
+      display_.setFreeFont();
       compactBold(network, wifiRight, y, MR_DATUM);
     }
   }
