@@ -1124,7 +1124,7 @@ void activate(TouchTarget pressed) {
     case Action::Page:
       view.page = static_cast<Page>(pressed.value);
       view.modal = Modal::None;
-      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.date) nextSampleSync = millis();
+      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.slots) nextSampleSync = millis();
       break;
     case Action::SettingsPage:
       selectSettingsPage(static_cast<SettingsPage>(pressed.value));
@@ -1156,7 +1156,7 @@ void activate(TouchTarget pressed) {
       break;
     case Action::SolarView:
       view.solarView = static_cast<SolarView>(pressed.value);
-      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.date) nextSampleSync = millis();
+      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.slots) nextSampleSync = millis();
       break;
     case Action::History:
       view.history = static_cast<History>(pressed.value);

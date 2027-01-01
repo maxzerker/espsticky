@@ -8,6 +8,7 @@ from itertools import chain
 from logging import getLogger
 from math import ceil
 
+from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
 from .snapshot import POWER, active_mapping, power_series, state_quantity
@@ -111,7 +112,7 @@ def encode_history(day, buckets, stop, estimate):
 
 
 class SolarHistory:
-    """Share one Recorder query per minute across paired displays viewing Today."""
+    """Keep one shared cache of today's power history for all paired displays."""
 
     def __init__(self):
         self._task = None
@@ -120,20 +121,26 @@ class SolarHistory:
         self._buckets = []
         self._wire = ""
 
-    async def async_read(self, hass, mapping):
+    @callback
+    def async_prepare(self, hass, mapping, *, requested=False):
         mapping = active_mapping(mapping)
         now = dt_util.now()
         day = local_day(now)
         minute = int(now.timestamp() // 60)
         source = (day, tuple(mapping.get(key) for key in SOURCE_KEYS), mapping.get("grid_positive_import", False),
                   tuple(not mapping.get(key) for key in DAILY_KEYS))
-        if self._task is None or self._task.done():
-            if self._source != source or self._minute != minute:
-                self._task = hass.async_create_background_task(
-                    self._refresh(hass, day, now.timestamp(), minute, source, mapping), "ESPSticky Solar history"
-                )
-        if self._task is not None and not self._task.done():
-            # Keep the normal snapshot available while a slow first history query completes.
+        has_power_source = any(mapping.get(key) for key in SOURCE_KEYS if key != "ev_power")
+        if ((requested or has_power_source) and (self._task is None or self._task.done())
+                and (self._source != source or self._minute != minute)):
+            self._task = hass.async_create_background_task(
+                self._refresh(hass, day, now.timestamp(), minute, source, mapping), "ESPSticky Solar history"
+            )
+        return day, source
+
+    async def async_read(self, hass, mapping):
+        day, source = self.async_prepare(hass, mapping, requested=True)
+        if self._source != source and self._task is not None and not self._task.done():
+            # Only wait for a cold cache. An existing chart can be returned during an incremental refresh.
             with suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(self._task), 0.65)
         return self._wire if self._source == source else f"solar\t{day.key}\t0\n"

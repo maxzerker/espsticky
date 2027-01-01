@@ -11,16 +11,26 @@ from time import monotonic
 from aiohttp import web
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
 from .snapshot import enabled_categories, encode_snapshot, snapshot
 from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
+PLATFORMS = (Platform.SENSOR,)
+DEVICE_PAIRED = f"{DOMAIN}.{{entry_id}}.paired"
+TELEMETRY_UPDATED = f"{DOMAIN}.{{entry_id}}.{{device_id}}.telemetry"
+TELEMETRY_HEADERS = (
+    ("X-Sticky-Battery-Percent", "battery_level", 0, 100),
+    ("X-Sticky-Wifi-Rssi", "wifi_rssi", -127, -1),
+)
 PAIR_HOOK = "espsticky_pair_v1"
 SNAPSHOT_HOOK = "espsticky_snapshot_v1"
 CONTROL_HOOK = "espsticky_control_v1"
@@ -39,6 +49,15 @@ def current_mapping(entry):
     return entry.options.get("mapping", entry.data["mapping"])
 
 
+def sticky_device_details(device_id):
+    return {
+        "identifiers": {(DOMAIN, device_id)},
+        "name": f"Sticky {device_id[-6:].upper()}",
+        "manufacturer": "Seeed Studio",
+        "model": "reTerminal Sticky",
+    }
+
+
 @dataclass
 class Pairing:
     code: str
@@ -54,6 +73,7 @@ class Bridge:
         self.entry = entry
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.devices = {}
+        self.telemetry = {}
         self.lock = asyncio.Lock()
         self.pairing: Pairing | None = None
         self.discovery = None
@@ -87,17 +107,17 @@ class Bridge:
                 return web.Response(status=403, headers=NO_CACHE)
             if pairing.token is None:
                 token = secrets.token_urlsafe(32)
+                new_device = device_id not in self.devices
                 devices = {**self.devices, device_id: hashlib.sha256(token.encode("ascii")).hexdigest()}
                 await self.store.async_save(devices)
                 self.devices = devices
                 pairing.device_id, pairing.attempt_id, pairing.token = device_id, attempt_id, token
                 device_registry.async_get(hass).async_get_or_create(
                     config_entry_id=self.entry.entry_id,
-                    identifiers={(DOMAIN, device_id)},
-                    name=f"Sticky {device_id[-6:].upper()}",
-                    manufacturer="Seeed Studio",
-                    model="reTerminal Sticky",
+                    **sticky_device_details(device_id),
                 )
+                if new_device:
+                    async_dispatcher_send(hass, DEVICE_PAIRED.format(entry_id=self.entry.entry_id), device_id)
             elif pairing.device_id != device_id or pairing.attempt_id != attempt_id:
                 return web.Response(status=409, headers=NO_CACHE)
             return web.Response(text=pairing.token, headers=NO_CACHE)
@@ -111,19 +131,35 @@ class Bridge:
         token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
         return device if secrets.compare_digest(stored, token_hash) else None
 
+    @callback
+    def async_record_contact(self, hass, device, headers):
+        latest = self.telemetry.setdefault(device, {})
+        latest["last_contact"] = dt_util.utcnow()
+        for header, key, minimum, maximum in TELEMETRY_HEADERS:
+            raw = headers.get(header, "")
+            if re.fullmatch(r"-?[0-9]{1,3}", raw) and minimum <= (value := int(raw)) <= maximum:
+                latest[key] = value
+        async_dispatcher_send(hass, TELEMETRY_UPDATED.format(entry_id=self.entry.entry_id, device_id=device))
+
     async def readings(self, hass, _webhook_id, request):
-        if self.authorized_device(request) is None:
+        device = self.authorized_device(request)
+        if device is None:
             return web.Response(status=401, headers=NO_CACHE)
+        self.async_record_contact(hass, device, request.headers)
         mapping = current_mapping(self.entry)
+        plain_text = request.headers.get("Accept") == "text/plain"
+        include_history = plain_text and request.headers.get("X-Sticky-Solar-History") == "1"
+        if not include_history:
+            self.solar_history.async_prepare(hass, mapping)
         values = snapshot(hass.states, mapping)
-        if request.headers.get("Accept") == "text/plain":
+        if plain_text:
             readings = encode_snapshot(values)
             if request.headers.get("X-Sticky-Categories") == "1":
                 readings += f"categories\t{enabled_categories(mapping)}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, configured_rooms(self.entry))))
-            if request.headers.get("X-Sticky-Solar-History") == "1":
+            if include_history:
                 history = await self.solar_history.async_read(hass, mapping)
                 if self.authorized_device(request) is None:
                     return web.Response(status=401, headers=NO_CACHE)
@@ -194,6 +230,7 @@ class Bridge:
             devices = {key: value for key, value in self.devices.items() if key != device_id}
             await self.store.async_save(devices)
             self.devices = devices
+            self.telemetry.pop(device_id, None)
             self.recent_commands.pop(device_id, None)
             if self.pairing and self.pairing.device_id == device_id:
                 self.pairing = None
@@ -233,6 +270,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except OSError as error:
             raise ConfigEntryNotReady(f"Cannot start ESPSticky LAN discovery on UDP {DISCOVERY_PORT}") from error
     entry.runtime_data = bridge
+    if bridge.discovery is not None:
+        entry.async_on_unload(bridge.discovery.close)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     webhook.async_register(hass, DOMAIN, "ESPSticky pairing", PAIR_HOOK, bridge.pair,
                            local_only=True, allowed_methods=("POST",))
     webhook.async_register(hass, DOMAIN, "ESPSticky read-only snapshot", SNAPSHOT_HOOK, bridge.readings,
@@ -243,13 +283,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     webhook.async_unregister(hass, PAIR_HOOK)
     webhook.async_unregister(hass, SNAPSHOT_HOOK)
     webhook.async_unregister(hass, CONTROL_HOOK)
     bridge = entry.runtime_data
     await bridge.solar_history.async_close()
-    if bridge.discovery is not None:
-        bridge.discovery.close()
     return True
 
 

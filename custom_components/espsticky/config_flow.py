@@ -10,15 +10,21 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import area_registry, device_registry, entity_registry, selector
 
 from . import DOMAIN, current_mapping
-from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
-from .snapshot import ENTITY_DOMAINS, ENTITY_UNITS, GRID_POWER_SOURCE, MAPPING_CATEGORIES, snapshot
+from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms, registered_entity_label
+from .snapshot import (
+    BATTERY_POWER_SOURCE,
+    ENTITY_DOMAINS,
+    ENTITY_UNITS,
+    GRID_POWER_SOURCE,
+    MAPPING_CATEGORIES,
+    POWER_SOURCE_FIELDS,
+    snapshot,
+)
 
 UNMAPPED = "unmapped"
-GRID_FIELDS = {
-    "grid_power": ("signed", "combined"),
-    "grid_positive_import": ("signed", "combined"),
-    "grid_import_power": ("separate", "combined"),
-    "grid_export_power": ("separate", "combined"),
+SEPARATE_POWER_LABELS = {
+    GRID_POWER_SOURCE: "Separate import and export sensors",
+    BATTERY_POWER_SOURCE: "Separate charge and discharge sensors",
 }
 
 
@@ -41,11 +47,10 @@ def mapping_option(hass, entity_id):
     state = hass.states.get(entity_id)
     registry_entry = entity_registry.async_get(hass).async_get(entity_id)
     friendly_name = state.name if state else entity_id
-    name = friendly_name
+    name = registered_entity_label(registry_entry) or friendly_name
     area_name = None
     device_name = None
     if registry_entry:
-        name = registry_entry.name or (registry_entry.original_name if registry_entry.has_entity_name else None) or name
         area_id = entity_registry.async_get_effective_area_id(hass, registry_entry)
         if area_id and (area := area_registry.async_get(hass).async_get_area(area_id)):
             area_name = area.name
@@ -95,19 +100,20 @@ class ReadingPicker(selector.EntitySelector):
         return value
 
 
-def grid_source_field(current, visible):
-    source = current.get(GRID_POWER_SOURCE)
+def power_source_field(source_key, current, visible):
+    source = current.get(source_key)
     if source is None:
+        (signed_power, _), separate_fields = POWER_SOURCE_FIELDS[source_key]
         source = "signed"
-        if current.get("grid_import_power") or current.get("grid_export_power"):
-            source = "combined" if current.get("grid_power") else "separate"
+        if any(current.get(key) for key in separate_fields):
+            source = "combined" if current.get(signed_power) else "separate"
     options = [
         {"value": "signed", "label": "One signed power sensor"},
-        {"value": "separate", "label": "Separate import and export sensors"},
+        {"value": "separate", "label": SEPARATE_POWER_LABELS[source_key]},
     ]
     if source == "combined":
         options.append({"value": "combined", "label": "Keep existing combined mapping"})
-    return (data_entry_flow.Optional(GRID_POWER_SOURCE, default=source, visible=visible), selector.SelectSelector(
+    return (data_entry_flow.Optional(source_key, default=source, visible=visible), selector.SelectSelector(
         selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.LIST, options=options)
     ))
 
@@ -116,9 +122,12 @@ def mapping_schema(hass, current):
     option_groups = {}
     conditions = {key: [{"field": f"{category}_enabled", "value": True}]
                   for category, keys in MAPPING_CATEGORIES.items() for key in keys}
-    for key, modes in GRID_FIELDS.items():
-        conditions[key].append({"field": GRID_POWER_SOURCE, "operator": "in", "value": list(modes)})
-    fields = {GRID_POWER_SOURCE: grid_source_field(current, conditions[GRID_POWER_SOURCE])}
+    fields = {}
+    for source_key, (signed_fields, separate_fields) in POWER_SOURCE_FIELDS.items():
+        fields[source_key] = power_source_field(source_key, current, conditions[source_key])
+        for mode, keys in (("signed", signed_fields), ("separate", separate_fields)):
+            for key in keys:
+                conditions[key].append({"field": source_key, "operator": "in", "value": [mode, "combined"]})
     for key, domains in ENTITY_DOMAINS.items():
         units = ENTITY_UNITS.get(key)
         group = (tuple(domains), tuple(units or ()))

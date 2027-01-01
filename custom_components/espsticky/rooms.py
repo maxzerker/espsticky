@@ -3,7 +3,7 @@
 from hashlib import sha256
 from unicodedata import normalize
 
-from homeassistant.helpers import area_registry
+from homeassistant.helpers import area_registry, device_registry, entity_registry
 
 SENSOR_DOMAINS = ("sensor", "binary_sensor")
 SWITCH_DOMAINS = ("switch", "light", "input_boolean")
@@ -37,18 +37,40 @@ def display_text(value, limit, fallback="--"):
     return text[:limit] or fallback
 
 
+def registered_entity_label(entry):
+    """Read the entity's own label when Home Assistant has one."""
+    if entry is not None:
+        return entry.name or (entry.original_name if entry.has_entity_name else None)
+    return None
+
+
+def tile_label(entry, device, fallback):
+    if label := registered_entity_label(entry):
+        return label
+    if device is not None:
+        for device_name in (device.name_by_user, device.name):
+            if device_name and fallback.startswith(f"{device_name} "):
+                return fallback[len(device_name):].lstrip(" -:") or fallback
+    return fallback
+
+
 def encode_rooms(hass, rooms):
-    registry = area_registry.async_get(hass)
+    areas = area_registry.async_get(hass)
+    entities = entity_registry.async_get(hass)
+    devices = device_registry.async_get(hass)
     rows = []
     for area_id, config in rooms.items():
-        area = registry.async_get_area(area_id)
+        area = areas.async_get_area(area_id)
         if area is None:
             continue
         tiles = []
         for entity_id in config["sensors"] + config["controls"]:
             state = hass.states.get(entity_id)
-            domain = entity_id.partition(".")[0]
-            name = display_text(state.name if state else entity_id.split(".", 1)[1].replace("_", " "), 24)
+            entry = entities.async_get(entity_id)
+            device = devices.async_get(entry.device_id) if entry and entry.device_id else None
+            domain, _, object_id = entity_id.partition(".")
+            fallback = state.name if state else object_id.replace("_", " ")
+            name = display_text(tile_label(entry, device, fallback), 24)
             value = state.state if state else "unavailable"
             if domain in CONTROL_DOMAINS:
                 identifier = tile_id(entity_id)

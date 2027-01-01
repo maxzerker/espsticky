@@ -21,21 +21,27 @@ Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assis
 
 In Fast mode on battery, each scheduled wake checks for updates with a single request. ESPSticky sends changed readings, rooms, or Solar history sections. When none changed, the reply has no body. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
 
+Open a paired Sticky under **Settings → Devices & services → ESPSticky** to see **Battery level**, **Wi-Fi RSSI**, and **Last contact**. Battery level is the Sticky's own charge. The Sticky reports it and Wi-Fi signal with its regular sync. Home Assistant records the time of each authenticated sync, including when the dashboard has no changes. Battery level and Wi-Fi RSSI populate after the firmware update.
+
 ## Solar history
 
 Open **Solar → Today** on the Sticky and switch between **Solar**, **Load**, and **Export**. ESPSticky reads the mapped power sensors from Home Assistant Recorder and groups today's readings into 15-minute average kW bars. The timeline follows Home Assistant's local time. Gaps indicate missing recorded readings.
 
-Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPSticky can estimate the total from power history if Recorder has covered the day since midnight. Keep the mapped power entities included in Recorder. Chart history is requested while **Today** is open, using the same sync period as the dashboard. Fast mode refreshes the changed pixels.
+Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPSticky can estimate the total from power history if Recorder has covered the day since midnight. Keep the mapped power entities included in Recorder. Home Assistant prepares the chart in the background during regular syncs. The Sticky downloads the graph when **Today** is open and the graph has changed. Fast mode refreshes the changed pixels.
 
 In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. Search by entity name or ID in the Home Assistant picker. Each result shows the reading and unit from when you opened the form, with the area and device when available.
 
 In **Grid**, choose **One signed power sensor** or **Separate import and export sensors**. The sign toggle applies to the signed sensor. The **Grid energy exported today** field is available for either source.
+
+In **Home Battery**, choose **One signed power sensor** or **Separate charge and discharge sensors**. ESPSticky shows the power fields for the selected source. **Home battery state of charge** is available for either source.
 
 Each mapping category can be disabled and re-enabled with its sensor selections saved. Enabled readings that are unavailable show `--`. When weather is unavailable, the Solar card uses its neutral background and shows **Weather unavailable**. Disabling Weather hides the weather label, icon, and outlook.
 
 ## Home rooms and tiles
 
 In Home Assistant, open **Settings → Devices & services → ESPSticky → Configure → Rooms, sensors and controls**. Add an Area and select the entities to show. The picker includes entities assigned directly to the Area and entities that inherit the Area from their device. Enable **Show entities from all areas** when selecting a room to include unassigned helpers or devices from other areas.
+
+Room tiles use the entity’s own label, such as **PV power**, and honor names you set on the entity in Home Assistant. Switch tiles show a toggle. Tap the tile to open the confirmation dialog.
 
 The display supports up to eight rooms and 48 tiles total. Each room can include sensors, binary sensors, switches, lights, toggle helpers, and buttons. Selected controls are available on every paired Sticky.
 

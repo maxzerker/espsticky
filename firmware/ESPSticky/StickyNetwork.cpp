@@ -184,13 +184,17 @@ bool readBody(HTTPClient &request, char *body, size_t capacity) {
   return true;
 }
 
+void addBatteryHeader(HTTPClient &request, int batteryPercent) {
+  if (batteryPercent >= 0 && batteryPercent <= 100) {
+    request.addHeader("X-Sticky-Battery-Percent", String(batteryPercent));
+  }
+}
+
 bool fetchSample(const char *url, DashboardData &data, FetchContext context) {
   WiFiClient socket;
   HTTPClient request;
   if (!startRequest(request, socket, url)) return false;
-  if (data.stickyBatterySoc >= 0 && data.stickyBatterySoc <= 100) {
-    request.addHeader("X-Sticky-Battery-Percent", String(data.stickyBatterySoc));
-  }
+  addBatteryHeader(request, data.stickyBatterySoc);
   request.addHeader("X-Sticky-Power", context.batteryPowered ? "battery" : "usb");
   request.addHeader("X-Sticky-Wake", context.standbyTimer ? "timer" : "awake");
   if (lastTiming.cycle) {
@@ -293,6 +297,9 @@ bool fetchHomeAssistant(DashboardData &data, bool solarHistory = false) {
   WiFiClient socket;
   HTTPClient request;
   if (!startHomeAssistantRequest(request, socket, kHaSnapshotPath)) return false;
+  addBatteryHeader(request, data.stickyBatterySoc);
+  const int rssi = WiFi.RSSI();
+  if (rssi >= -127 && rssi < 0) request.addHeader("X-Sticky-Wifi-Rssi", String(rssi));
   request.addHeader("Accept", "text/plain");
   request.addHeader("X-Sticky-Rooms", "1");
   request.addHeader("X-Sticky-Delta", "1");

@@ -35,13 +35,18 @@
           },
           "battery": {
             "name": "Home Battery",
+            "description": "Choose how your inverter reports battery power. State of charge is a separate percentage reading.",
             "data": {
               "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
+              "battery_power_source": "Battery power source",
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
               "battery_charge_power": "Battery charging power",
               "battery_discharge_power": "Battery discharging power"
+            },
+            "data_description": {
+              "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging."
             }
           },
           "weather": {
@@ -71,6 +76,13 @@
       }
     },
     "abort": { "already_configured": "ESPSticky is already configured. Open Configure to add another display." }
+  },
+  "entity": {
+    "sensor": {
+      "battery_level": { "name": "Battery level" },
+      "wifi_rssi": { "name": "Wi-Fi RSSI" },
+      "last_contact": { "name": "Last contact" }
+    }
   },
   "options": {
     "step": {
@@ -154,13 +166,18 @@
           },
           "battery": {
             "name": "Home Battery",
+            "description": "Choose how your inverter reports battery power. State of charge is a separate percentage reading.",
             "data": {
               "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
+              "battery_power_source": "Battery power source",
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
               "battery_charge_power": "Battery charging power",
               "battery_discharge_power": "Battery discharging power"
+            },
+            "data_description": {
+              "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging."
             }
           },
           "weather": {

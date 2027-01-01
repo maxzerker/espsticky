@@ -527,17 +527,32 @@ void DashboardUi::homeRoomTiles(Box house, const DashboardData &data, const View
     const auto &item = tiles.tiles[index];
     const Box row{grid.x, grid.y + slot / columns * (tileHeight + gap), grid.w, tileHeight};
     const Box tile = column(row, slot % columns, columns, gap);
-    const bool enabled = item.verb() != HomeVerb::None && (!data.homeAssistant || data.sampleFeedOnline);
+    const HomeVerb action = item.verb();
+    const bool enabled = action != HomeVerb::None && (!data.homeAssistant || data.sampleFeedOnline);
+    const bool showToggle = item.kind == HomeTileKind::Switch && action != HomeVerb::None;
     display_.drawRoundRect(tile.x, tile.y, tile.w, tile.h, 8, TFT_BLACK);
     fittedBold(item.label, {tile.x + 11, tile.y + 9, tile.w - 22, 27});
-    fittedBold(item.value, {tile.x + 11, tile.y + 40, tile.w - (enabled ? 37 : 22), tile.h - 47}, true);
-    if (enabled) {
-      const int x = tile.right() - 14;
-      const int y = tile.y + (tile.h + 33) / 2;
-      display_.drawLine(x - 4, y - 5, x + 1, y, TFT_BLACK);
-      display_.drawLine(x + 1, y, x - 4, y + 5, TFT_BLACK);
-      add(tile, Action::HomeControl, index);
+    const int centerY = tile.y + (tile.h + 33) / 2;
+    if (showToggle) {
+      const bool on = action == HomeVerb::TurnOff;
+      const int x = tile.x + 11;
+      constexpr int width = 52;
+      constexpr int radius = 12;
+      if (on) display_.fillRoundRect(x, centerY - radius, width, 2 * radius, radius, TFT_BLACK);
+      else {
+        display_.drawRoundRect(x, centerY - radius, width, 2 * radius, radius, TFT_BLACK);
+        display_.drawRoundRect(x + 1, centerY - radius + 1, width - 2, 2 * radius - 2, radius - 1, TFT_BLACK);
+      }
+      display_.fillCircle(x + (on ? width - radius : radius), centerY, 7, on ? white() : TFT_BLACK);
+    } else {
+      fittedBold(item.value, {tile.x + 11, tile.y + 40, tile.w - (enabled ? 37 : 22), tile.h - 47}, true);
+      if (enabled) {
+        const int x = tile.right() - 14;
+        display_.drawLine(x - 4, centerY - 5, x + 1, centerY, TFT_BLACK);
+        display_.drawLine(x + 1, centerY, x - 4, centerY + 5, TFT_BLACK);
+      }
     }
+    if (enabled) add(tile, Action::HomeControl, index);
   }
 
   if (pages < 2) return;
