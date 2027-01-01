@@ -28,6 +28,10 @@ Box column(Box box, int index, int count, int gap) {
 }
 
 void formatWatts(char *text, size_t length, int watts) {
+  if (watts == kUnavailableReading) {
+    snprintf(text, length, "--");
+    return;
+  }
   const int magnitude = abs(watts);
   if (magnitude > 0 && magnitude < 10) {
     snprintf(text, length, "%d W", watts);
@@ -38,10 +42,22 @@ void formatWatts(char *text, size_t length, int watts) {
 }
 
 void formatEnergy(char *text, size_t length, int tenths) {
+  if (tenths == kUnavailableReading) {
+    snprintf(text, length, "--");
+    return;
+  }
   snprintf(text, length, "%d.%d kWh", tenths / 10, tenths % 10);
 }
 
+void formatKilowatts(char *text, size_t length, int watts) {
+  if (watts == kUnavailableReading) snprintf(text, length, "--");
+  else snprintf(text, length, "%d.%02d", watts / 1000, (watts % 1000) / 10);
+}
+
+int absoluteWatts(int watts) { return watts == kUnavailableReading ? watts : abs(watts); }
+
 const char *direction(int watts, const char *positive, const char *negative) {
+  if (watts == kUnavailableReading) return "Unavailable";
   return watts > 0 ? positive : watts < 0 ? negative : "Idle";
 }
 
@@ -221,7 +237,7 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, 
   }
   percentage(data.homeBatterySoc, cx, gauge.bottom() + 29, 6, MC_DATUM, ink);
   char rate[18];
-  formatWatts(rate, sizeof(rate), abs(data.batteryWatts));
+  formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
   bold(rate, cx, gauge.bottom() + 67, MC_DATUM, ink);
 }
 
@@ -380,7 +396,8 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
       ? Box{body_.x, solarBox.bottom() + kGap, body_.w, body_.bottom() - solarBox.bottom() - kGap}
       : Box{solarBox.right() + kGap, body_.y, body_.right() - solarBox.right() - kGap, body_.h};
   uint8_t shade = 3;
-  switch (data.weather) {
+  const bool showWeatherIcon = !data.homeAssistant || data.haWeatherIcon;
+  switch (showWeatherIcon ? data.weather : Weather::Count) {
     case Weather::PartlyCloudy:
     case Weather::Cloudy:
     case Weather::LightRain: shade = kLightGray; break;
@@ -407,9 +424,11 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
   const uint16_t weatherPaper = gray(shade, shade < 2 ? TFT_BLACK : TFT_WHITE);
   bold("Solar now", solarBox.x + 16, solarBox.y + 30, ML_DATUM, ink, true);
   weatherButton_ = {solarBox.right() - 249, solarBox.y + 7, 237, 45};
-  bold(kWeather[static_cast<int>(data.weather)].name,
-       weatherButton_.right() - 50, weatherButton_.y + 23, MR_DATUM, ink);
-  weatherIcon(data.weather, weatherButton_.right() - 45, weatherButton_.y, ink, weatherPaper);
+  const char *condition = showWeatherIcon ? kWeather[static_cast<int>(data.weather)].name :
+                          data.haWeather[0] ? data.haWeather : "Weather --";
+  if (showWeatherIcon) bold(condition, weatherButton_.right() - 50, weatherButton_.y + 23, MR_DATUM, ink);
+  else compactBold(condition, weatherButton_.right(), weatherButton_.y + 23, MR_DATUM, ink);
+  if (showWeatherIcon) weatherIcon(data.weather, weatherButton_.right() - 45, weatherButton_.y, ink, weatherPaper);
   add(weatherButton_, Action::Outlook);
 
   const Box readings{solarBox.x + 16, solarBox.y + 59, solarBox.w - 32, solarBox.h - 71};
@@ -420,7 +439,7 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
   const int left = readings.x;
   const int right = gauge.x - 14;
   char solar[14];
-  snprintf(solar, sizeof(solar), "%d.%02d", data.solarWatts / 1000, (data.solarWatts % 1000) / 10);
+  formatKilowatts(solar, sizeof(solar), data.solarWatts);
   const uint8_t valueFont = display_.textWidth(solar, 8) + display_.textWidth("kW", 4) + 6 <= right - left ? 8 : 6;
   number(solar, "kW", left, readings.y + 7, ink, valueFont);
 
@@ -429,23 +448,33 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
   char energy[18];
   formatEnergy(energy, sizeof(energy), data.producedTenths);
   const int grid = data.gridWatts();
-  const char *labels[] = {"Today", "Load", grid > 0 ? "Grid export" : grid < 0 ? "Grid import" : "Grid"};
+  const char *labels[] = {"Today", "Load", grid > 0 ? "Grid export" : grid != kUnavailableReading && grid < 0 ? "Grid import" : "Grid"};
   for (int row = 0; row < 3; ++row) {
     const int y = summaryY + row * rowHeight;
     if (row == 0) display_.fillRect(left, y, right - left, 2, ink);
     text(labels[row], left, y + rowHeight / 2, 4, ML_DATUM, ink);
     char watts[18];
-    if (row != 0) formatWatts(watts, sizeof(watts), row == 1 ? data.loadWatts() : abs(grid));
+    if (row != 0) formatWatts(watts, sizeof(watts), row == 1 ? data.loadWatts() : absoluteWatts(grid));
     bold(row == 0 ? energy : watts, right, y + rowHeight / 2, MR_DATUM, ink);
   }
 
   bold("Home Assistant", house.x, house.y + 7, TL_DATUM, TFT_BLACK, true);
-  compactBold(liveDemo ? "Demo" : "Sample", house.right(), house.y + 25, MR_DATUM);
-  const char *entityLabels[] = {"Living room", "Front door", "Hall light", "EV charger"};
+  compactBold(data.homeAssistant ? (data.sampleFeedOnline ? "Live" : "Offline") : liveDemo ? "Demo" : "Sample",
+              house.right(), house.y + 25, MR_DATUM);
+  const char *sampleLabels[] = {"Living room", "Front door", "Hall light", "EV charger"};
+  const char *liveLabels[] = {"Grid import", "Grid export", "Backup load", "EV charger"};
   char charger[18];
   if (data.chargerWatts()) formatWatts(charger, sizeof(charger), data.chargerWatts());
   else snprintf(charger, sizeof(charger), "%s", data.evCharging ? "PV idle" : "Stopped");
   const char *values[] = {"22.8 C", "Closed", "On", charger};
+  char liveValues[4][18];
+  if (data.homeAssistant) {
+    const int readings[] = {data.haImport, data.haExport, data.backupWatts, data.haEvPower};
+    for (int i = 0; i < 4; ++i) {
+      formatWatts(liveValues[i], sizeof(liveValues[i]), readings[i]);
+      values[i] = liveValues[i];
+    }
+  }
   const int top = house.y + 48;
   const int tileHeight = (house.bottom() - top) / 2;
   display_.fillRect(house.x, top, house.w, 2, TFT_BLACK);
@@ -453,8 +482,8 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
   display_.drawFastVLine(house.x + house.w / 2, top, tileHeight * 2, TFT_BLACK);
   for (int index = 0; index < 4; ++index) {
     const Box tile = column({house.x, top + index / 2 * tileHeight, house.w, tileHeight}, index % 2, 2, 0);
-    homeIcon(index, tile.x + 12, tile.y + 11);
-    text(entityLabels[index], tile.x + 12, tile.y + 44, 4);
+    if (!data.homeAssistant || index == 3) homeIcon(index, tile.x + 12, tile.y + 11);
+    text(data.homeAssistant ? liveLabels[index] : sampleLabels[index], tile.x + 12, tile.y + 44, 4);
     display_.setFreeFont(&FreeSansBold18pt7b);
     display_.setTextSize(1);
     const bool fits = display_.textWidth(values[index], 1) <= tile.w - 24;
@@ -486,10 +515,10 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
   display_.fillRoundRect(source.x, source.y, source.w, source.h, 8, gray(kDarkGray, TFT_BLACK));
   const Box a = inset(source, 14);
   char solar[14];
-  snprintf(solar, sizeof(solar), "%d.%02d", data.solarWatts / 1000, (data.solarWatts % 1000) / 10);
+  formatKilowatts(solar, sizeof(solar), data.solarWatts);
   text("Solar now", a.x, a.y, 4, TL_DATUM, white());
   number(solar, "kW", a.x, a.y + 31, white());
-  const char *gridLabel = grid > 0 ? "Grid export" : grid < 0 ? "Grid import" : "Grid idle";
+  const char *gridLabel = grid == kUnavailableReading ? "Grid" : grid > 0 ? "Grid export" : grid < 0 ? "Grid import" : "Grid idle";
   if (portrait_) {
     const Box totals{a.x, a.bottom() - 61, a.w, 61};
     const Box load = column(totals, 0, 2, 12);
@@ -498,16 +527,16 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
     text("Total load", load.x, load.y + 5, 4, TL_DATUM, white());
     text(gridLabel, exchange.x, exchange.y + 5, 4, TL_DATUM, white());
     power(data.loadWatts(), load.x, load.y + 34, TL_DATUM, white());
-    power(abs(grid), exchange.x, exchange.y + 34, TL_DATUM, white());
+    power(absoluteWatts(grid), exchange.x, exchange.y + 34, TL_DATUM, white());
   } else {
     const int y = a.bottom() - 94;
     display_.drawFastHLine(a.x, y, a.w, white());
     text("Total load", a.x, y + 8, 4, TL_DATUM, white());
     power(data.loadWatts(), a.right(), y + 10, TR_DATUM, white());
-    compactBold("Home, backup & EV", a.x, y + 41, ML_DATUM, white());
+    if (!data.homeAssistant) compactBold("Home, backup & EV", a.x, y + 41, ML_DATUM, white());
     display_.drawFastHLine(a.x, y + 52, a.w, white());
     text(gridLabel, a.x, y + 61, 4, TL_DATUM, white());
-    power(abs(grid), a.right(), y + 61, TR_DATUM, white());
+    power(absoluteWatts(grid), a.right(), y + 61, TR_DATUM, white());
   }
 
   int visible = 0;
@@ -529,14 +558,14 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
     const int mid = first + row * rowHeight;
     display_.drawFastHLine(rail, mid, x - rail - 3, TFT_BLACK);
     const int arrow = towardSource ? rail + 3 : x - 4;
-    if (branch.watts) {
+    if (branch.watts && branch.watts != kUnavailableReading) {
       const int tail = arrow + (towardSource ? 4 : -4);
       display_.drawLine(tail, mid - 3, arrow, mid, TFT_BLACK);
       display_.drawLine(tail, mid + 3, arrow, mid, TFT_BLACK);
     }
     const int textY = (branch.status || isBattery) ? mid - 8 : mid;
     text(branch.label, x, textY, 4, ML_DATUM);
-    power(abs(branch.watts), area.right() - 3, textY, MR_DATUM);
+    power(absoluteWatts(branch.watts), area.right() - 3, textY, MR_DATUM);
     if (branch.status) compactBold(branch.status, area.right() - 3, mid + 16, MR_DATUM);
     if (isBattery) {
       const int iconX = x + display_.textWidth(branch.label, 4) + 11;
@@ -548,7 +577,7 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
 }
 
 void DashboardUi::today(Box area, const DashboardData &data, History history) {
-  const Box totals{area.x, area.y, portrait_ ? area.w : area.w / 3, portrait_ ? 159 : area.h};
+  const Box totals{area.x, area.y, portrait_ || data.homeAssistant ? area.w : area.w / 3, portrait_ ? 159 : area.h};
   const Box chart = portrait_
       ? Box{area.x, totals.bottom() + kGap, area.w, area.bottom() - totals.bottom() - kGap}
       : Box{totals.right() + 16, area.y, area.right() - totals.right() - 16, area.h};
@@ -564,6 +593,7 @@ void DashboardUi::today(Box area, const DashboardData &data, History history) {
     if (index < 2) display_.drawFastHLine(totals.x + 9, totals.y + totals.h * (index + 1) / 3,
                                            totals.w - 18, TFT_BLACK);
   }
+  if (data.homeAssistant) return;
   text("Power history", chart.x, chart.y, 4);
   text("kW", chart.right(), chart.y, 4, TR_DATUM);
   const Box plot{chart.x + 25, chart.y + 37, chart.w - 25, chart.h - 117};
@@ -593,6 +623,27 @@ void DashboardUi::ev(const DashboardData &data) {
       : Box{session.right() + kGap, body_.y, body_.right() - session.right() - kGap, body_.h};
   display_.fillRoundRect(session.x, session.y, session.w, session.h, 8, gray(kDarkGray, TFT_BLACK));
   const Box a = inset(session, 16);
+  if (data.homeAssistant) {
+    compactBold(data.chargerStatus(), a.x, a.y + 15, ML_DATUM, white());
+    char live[14];
+    formatKilowatts(live, sizeof(live), data.haEvPower);
+    number(live, "kW", a.x, a.y + 55, white(), 8);
+    char energy[18];
+    formatEnergy(energy, sizeof(energy), data.evSessionTenths);
+    text("Session energy", a.x, a.bottom() - 35, 4, ML_DATUM, white());
+    text(energy, a.right(), a.bottom() - 35, 4, MR_DATUM, white());
+    char amps[18] = "--";
+    if (data.haEvCurrentTenths != kUnavailableReading) {
+      snprintf(amps, sizeof(amps), "%d.%d A", data.haEvCurrentTenths / 10, data.haEvCurrentTenths % 10);
+    }
+    text("Charge mode", controls.x + 4, controls.y + 12, 4);
+    bold(data.haEvMode[0] ? data.haEvMode : "--", controls.x + 4, controls.y + 66, ML_DATUM);
+    display_.drawFastHLine(controls.x + 4, controls.y + 97, controls.w - 8, TFT_BLACK);
+    text("Current limit", controls.x + 4, controls.y + 131, 4, ML_DATUM);
+    bold(amps, controls.right() - 4, controls.y + 131, MR_DATUM);
+    compactBold("Read-only", controls.x + 4, controls.y + 185, ML_DATUM);
+    return;
+  }
   char amps[8];
   snprintf(amps, sizeof(amps), "%u A", static_cast<unsigned>(data.chargerAmps()));
   text(data.chargerStatus(), a.x, a.y, 4, TL_DATUM, white());
@@ -704,16 +755,22 @@ void DashboardUi::settingsPage(const DashboardData &data, const Settings &settin
     button(column(soundActions, 2, 3, 6), "Sleep chime", settings.sleepChime, Action::SleepChime);
   } else {
     label(0, "Network");
-    button(options(0, 204), "Wi-Fi setup", false, Action::WifiSetup);
+    const Box network = options(0, 396);
+    button(column(network, 0, 2, 6), "Wi-Fi setup", false, Action::WifiSetup);
+    button(column(network, 1, 2, 6), "Home Assistant", false, Action::HomeAssistant);
 
-    label(1, "Sample weather");
-    button(options(1, 204), kWeather[static_cast<int>(data.weather)].name, false, Action::Weather);
-
-    label(2, "Sample data");
-    const Box sampleActions = options(2, 396);
-    button(column(sampleActions, 0, 3, 6), "Home", data.sampleHomeEnabled, Action::SampleLoad, 0);
-    button(column(sampleActions, 1, 3, 6), "Backup", data.sampleBackupEnabled, Action::SampleLoad, 1);
-    button(column(sampleActions, 2, 3, 6), "Live demo", view.liveDemo, Action::LiveDemo);
+    if (data.homeAssistant) {
+      label(1, "Home Assistant");
+      button(options(1, 204), data.sampleFeedOnline ? "Live readings" : "Offline", false, Action::None, 0, false);
+    } else {
+      label(1, "Sample weather");
+      button(options(1, 204), kWeather[static_cast<int>(data.weather)].name, false, Action::Weather);
+      label(2, "Sample data");
+      const Box sampleActions = options(2, 396);
+      button(column(sampleActions, 0, 3, 6), "Home", data.sampleHomeEnabled, Action::SampleLoad, 0);
+      button(column(sampleActions, 1, 3, 6), "Backup", data.sampleBackupEnabled, Action::SampleLoad, 1);
+      button(column(sampleActions, 2, 3, 6), "Live demo", view.liveDemo, Action::LiveDemo);
+    }
 
     label(3, "Sleep & wake", "Hold Up + Down for 2 seconds");
     const Box sleepActions = options(3, 340);
@@ -811,14 +868,22 @@ void DashboardUi::chargeConfirmation(const DashboardData &data, bool start) {
   button(column(actions, 1, 2, 8), start ? "Start charging" : "Stop charging", true, Action::ConfirmCharge);
 }
 
-void DashboardUi::outlook(Weather weather) {
+void DashboardUi::outlook(const DashboardData &data) {
   count_ = 0;
   add({0, 0, width_, height_}, Action::Close, 0, false);
   const Box panel{weatherButton_.right() - 365, weatherButton_.bottom(), 365, 183};
   add(panel, Action::None, 0, false);
   display_.fillRoundRect(panel.x, panel.y, panel.w, panel.h, 6, white());
   display_.drawRoundRect(panel.x, panel.y, panel.w, panel.h, 6, TFT_BLACK);
-  const auto &detail = kWeather[static_cast<int>(weather)];
+  const auto &detail = kWeather[static_cast<int>(data.weather)];
+  button({panel.right() - 106, panel.bottom() - 49, 96, 42}, "Close", false, Action::Close);
+  if (data.homeAssistant) {
+    text("Current weather", panel.x + 12, panel.y + 10, 4);
+    bold(data.haWeatherIcon ? detail.name : data.haWeather[0] ? data.haWeather : "Unavailable",
+         panel.x + 12, panel.y + 59, ML_DATUM);
+    compactBold("Forecast unavailable", panel.x + 12, panel.y + 94, ML_DATUM);
+    return;
+  }
   text("Solar outlook", panel.x + 12, panel.y + 10, 4);
   if (detail.cloudCover >= 0) {
     text("Cloud cover now", panel.x + 12, panel.y + 56, 4, ML_DATUM);
@@ -828,7 +893,6 @@ void DashboardUi::outlook(Weather weather) {
   }
   text(detail.outlookLine1, panel.x + 12, panel.y + 72, 4);
   text(detail.outlookLine2, panel.x + 12, panel.y + 99, 4);
-  button({panel.right() - 106, panel.bottom() - 49, 96, 42}, "Close", false, Action::Close);
 }
 
 void DashboardUi::wifiSetup(const WifiSetupView &wifi) {
@@ -944,8 +1008,34 @@ void DashboardUi::wifiSetup(const WifiSetupView &wifi) {
   control(column(footer, 5, 6, 4), naming ? "Next" : "Connect", WifiControl::Accept, true);
 }
 
+void DashboardUi::homeAssistantPairing(const HomeAssistantPairView &pairing) {
+  count_ = 0;
+  const int width = std::min(426, width_ - 28);
+  const Box dialog{(width_ - width) / 2, (height_ - 390) / 2, width, 390};
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box a = inset(dialog, 14);
+  text("Pair with Home Assistant", a.x, a.y, 4);
+  compactBold(pairing.connecting ? "Connecting to Home Assistant" :
+              pairing.message ? pairing.message : "Enter the Home Assistant pairing code", a.x, a.y + 37, TL_DATUM);
+  char code[7] = "------";
+  memcpy(code, pairing.code, strlen(pairing.code));
+  bold(code, width_ / 2, a.y + 80, MC_DATUM, TFT_BLACK, true);
+  for (int i = 1; i <= 9; ++i) {
+    const char digit[] = {static_cast<char>('0' + i), '\0'};
+    const Box row{a.x, a.y + 107 + (i - 1) / 3 * 49, a.w, 44};
+    button(column(row, (i - 1) % 3, 3, 6), digit, false, Action::HaDigit, i, !pairing.connecting);
+  }
+  const Box row{a.x, a.y + 254, a.w, 44};
+  button(column(row, 0, 3, 6), "Delete", false, Action::HaErase, 0, !pairing.connecting);
+  button(column(row, 1, 3, 6), "0", false, Action::HaDigit, 0, !pairing.connecting);
+  const bool codeReady = strlen(pairing.code) == 6 && !pairing.connecting;
+  button(column(row, 2, 3, 6), "Pair", codeReady, Action::HaSubmit, 0, codeReady);
+  button({a.right() - 120, a.bottom() - 47, 120, 44}, "Cancel", false, Action::HaCancel);
+}
+
 void DashboardUi::paint(const DashboardData &data, const Settings &settings, const ViewState &view,
-                        const WifiSetupView &wifi) {
+                        const WifiSetupView &wifi, const HomeAssistantPairView &pairing) {
   width_ = display_.width();
   height_ = display_.height();
   portrait_ = height_ > width_;
@@ -967,10 +1057,11 @@ void DashboardUi::paint(const DashboardData &data, const Settings &settings, con
       case Page::Ev: ev(data); break;
       case Page::Settings: settingsPage(data, settings, view); break;
     }
-    if (view.modal == Modal::Outlook) outlook(data.weather);
+    if (view.modal == Modal::Outlook) outlook(data);
     if (view.modal == Modal::CurrentLimit) currentPicker(data, view.draftAmps);
     if (view.modal == Modal::StandbyPeriod) standbyPeriodPicker(settings.standbySeconds);
     if (view.modal == Modal::StandbyWake) standbyWakePicker(settings.standbyWake);
+    if (view.modal == Modal::HomeAssistant) homeAssistantPairing(pairing);
     if (view.modal == Modal::ConfirmStartCharge || view.modal == Modal::ConfirmStopCharge) {
       chargeConfirmation(data, view.modal == Modal::ConfirmStartCharge);
     }

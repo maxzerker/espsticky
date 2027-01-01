@@ -1,0 +1,169 @@
+"""Local, read-only Home Assistant bridge for ESPSticky."""
+
+import asyncio
+from dataclasses import dataclass
+import hashlib
+import re
+import secrets
+from time import monotonic
+
+from aiohttp import web
+from homeassistant.components import webhook
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import device_registry
+from homeassistant.helpers.storage import Store
+
+from .snapshot import encode_snapshot, snapshot
+
+DOMAIN = "espsticky"
+PAIR_HOOK = "espsticky_pair_v1"
+SNAPSHOT_HOOK = "espsticky_snapshot_v1"
+DISCOVERY_PORT = 8767
+DISCOVERY_QUERY = b"ESPSTICKY HA?"
+PAIR_SECONDS = 180
+PAIR_REQUEST = re.compile(rb"([0-9]{6}) ([0-9a-f]{12}) ([0-9a-f]{32})")
+SNAPSHOT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+NO_CACHE = {"Cache-Control": "no-store"}
+
+
+def current_mapping(entry):
+    return entry.options.get("mapping", entry.data["mapping"])
+
+
+@dataclass
+class Pairing:
+    code: str
+    deadline: float
+    attempts: int = 5
+    device_id: str | None = None
+    attempt_id: str | None = None
+    token: str | None = None
+
+
+class Bridge:
+    def __init__(self, hass, entry):
+        self.entry = entry
+        self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self.devices = {}
+        self.lock = asyncio.Lock()
+        self.pairing: Pairing | None = None
+        self.discovery = None
+
+    async def start_pairing(self):
+        async with self.lock:
+            self.pairing = Pairing(f"{secrets.randbelow(1_000_000):06}", monotonic() + PAIR_SECONDS)
+            return self.pairing
+
+    async def pair(self, hass, _webhook_id, request):
+        if request.content_length != 52:
+            return web.Response(status=400, headers=NO_CACHE)
+        try:
+            async with asyncio.timeout(2):
+                body = await request.content.readexactly(52)
+        except (asyncio.IncompleteReadError, TimeoutError):
+            return web.Response(status=400, headers=NO_CACHE)
+        match = PAIR_REQUEST.fullmatch(body)
+        if not match:
+            return web.Response(status=400, headers=NO_CACHE)
+        code, device_id, attempt_id = (item.decode("ascii") for item in match.groups())
+        async with self.lock:
+            pairing = self.pairing
+            if pairing is None or monotonic() >= pairing.deadline or pairing.attempts <= 0:
+                return web.Response(status=403, headers=NO_CACHE)
+            if not secrets.compare_digest(pairing.code, code):
+                pairing.attempts -= 1
+                return web.Response(status=403, headers=NO_CACHE)
+            if pairing.token is None:
+                token = secrets.token_urlsafe(32)
+                devices = {**self.devices, device_id: hashlib.sha256(token.encode("ascii")).hexdigest()}
+                await self.store.async_save(devices)
+                self.devices = devices
+                pairing.device_id, pairing.attempt_id, pairing.token = device_id, attempt_id, token
+                device_registry.async_get(hass).async_get_or_create(
+                    config_entry_id=self.entry.entry_id,
+                    identifiers={(DOMAIN, device_id)},
+                    name=f"Sticky {device_id[-6:].upper()}",
+                    manufacturer="Seeed Studio",
+                    model="reTerminal Sticky",
+                )
+            elif pairing.device_id != device_id or pairing.attempt_id != attempt_id:
+                return web.Response(status=409, headers=NO_CACHE)
+            return web.Response(text=pairing.token, headers=NO_CACHE)
+
+    async def readings(self, hass, _webhook_id, request):
+        device = request.headers.get("X-Sticky-Device", "")
+        stored = self.devices.get(device)
+        token = request.headers.get("X-Sticky-Token", "")
+        if not stored or not SNAPSHOT_TOKEN.fullmatch(token):
+            return web.Response(status=401, headers=NO_CACHE)
+        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        if not secrets.compare_digest(stored, token_hash):
+            return web.Response(status=401, headers=NO_CACHE)
+        values = snapshot(hass.states, current_mapping(self.entry))
+        if request.headers.get("Accept") == "text/plain":
+            return web.Response(text=encode_snapshot(values), headers=NO_CACHE)
+        return web.json_response(values, headers=NO_CACHE)
+
+    async def revoke(self, hass, device_id):
+        async with self.lock:
+            devices = {key: value for key, value in self.devices.items() if key != device_id}
+            await self.store.async_save(devices)
+            self.devices = devices
+            if self.pairing and self.pairing.device_id == device_id:
+                self.pairing = None
+            registry = device_registry.async_get(hass)
+            device = next(
+                (item for item in device_registry.async_entries_for_config_entry(registry, self.entry.entry_id)
+                 if (DOMAIN, device_id) in item.identifiers),
+                None,
+            )
+            if device is not None:
+                registry.async_remove_device(device.id)
+
+
+class Discovery(asyncio.DatagramProtocol):
+    def __init__(self, bridge, port):
+        self.bridge = bridge
+        self.reply = f"ESPSTICKY HA {port}".encode("ascii")
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, source):
+        pairing = self.bridge.pairing
+        if data == DISCOVERY_QUERY and pairing and pairing.attempts > 0 and monotonic() < pairing.deadline:
+            self.transport.sendto(self.reply, source)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    bridge = Bridge(hass, entry)
+    bridge.devices = await bridge.store.async_load() or {}
+    api = hass.config.api
+    if api is not None and not api.use_ssl:
+        try:
+            bridge.discovery, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda: Discovery(bridge, api.port), local_addr=("0.0.0.0", DISCOVERY_PORT)
+            )
+        except OSError as error:
+            raise ConfigEntryNotReady(f"Cannot start ESPSticky LAN discovery on UDP {DISCOVERY_PORT}") from error
+    entry.runtime_data = bridge
+    webhook.async_register(hass, DOMAIN, "ESPSticky pairing", PAIR_HOOK, bridge.pair,
+                           local_only=True, allowed_methods=("POST",))
+    webhook.async_register(hass, DOMAIN, "ESPSticky read-only snapshot", SNAPSHOT_HOOK, bridge.readings,
+                           local_only=True, allowed_methods=("GET",))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    webhook.async_unregister(hass, PAIR_HOOK)
+    webhook.async_unregister(hass, SNAPSHOT_HOOK)
+    bridge = entry.runtime_data
+    if bridge.discovery is not None:
+        bridge.discovery.close()
+    return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_remove()

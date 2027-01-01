@@ -1,48 +1,29 @@
-# ESPSticky
+# ESPSticky for Home Assistant
 
-ESPSticky is an Arduino C++ dashboard for the Seeed Studio reTerminal Sticky. It can read samples over Wi-Fi or run with built-in samples. The EV controls change the sample charger state on the screen.
+ESPSticky turns a Seeed Studio reTerminal Sticky into a battery-powered dashboard for solar, household load, grid import and export, home battery, weather, and EV charging. Pair the display and pick what it shows in the Home Assistant app. The live EV page is read-only.
 
-## Build and open in Arduino IDE
+## Install in Home Assistant
 
-1. Add the [Espressif board index](https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json) to **Additional Boards Manager URLs**, then install **esp32 by Espressif Systems**. This project targets core **3.3.13**.
-2. Install **bb_captouch 1.3.1** from Library Manager and add the [Seeed_GFX2 ZIP](https://github.com/Seeed-Studio/Seeed_GFX2/archive/4e39e456754dfa35e93d43ccebd0a9a313eac413.zip) using **Sketch → Include Library → Add .ZIP Library**.
-3. Open `ESPSticky.ino` from the `ESPSticky` directory. Select **ESP32S3 Dev Module**, **32 MB Flash**, **OPI PSRAM**, and **USB CDC On Boot → Disabled**. The Seeed display profile detects the SSD1677 or SSD2677 at startup.
-4. Select the Sticky's CH343P COM port and click **Verify**. To run the sketch on the device, upload over a USB data cable. The serial monitor uses **115200 baud**.
+[![Open ESPSticky in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=maxzerker&repository=espsticky&category=integration)
 
-If Windows reports paths that are too long when installing the Seeed_GFX2 ZIP, extract it into a short temporary path and copy `library.properties` and `src` into a `Seeed_GFX2` folder under your Arduino sketchbook's `libraries` directory.
+On Home Assistant **2026.11 or later**, open the link, connect GitHub if prompted, and add ESPSticky as a custom integration repository. Download it and restart Home Assistant when prompted. If your installation uses HACS, [open ESPSticky in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=maxzerker&repository=espsticky&category=integration). Tested with Home Assistant Core 2026.12.4.
 
-Run the equivalent CLI build from the sketch directory.
+For a manual install, copy [`custom_components/espsticky`](custom_components/espsticky) into the `custom_components` directory of your Home Assistant configuration, then restart Home Assistant.
 
-```powershell
-arduino-cli compile --fqbn 'esp32:esp32:esp32s3:PSRAM=opi,FlashSize=32M,CDCOnBoot=default' .
-```
+## Set up and pair
 
-## Try the sample dashboard
+1. [Build and flash the Arduino firmware](firmware/README.md) from the same repository version as the integration.
+2. [Add ESPSticky to Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=espsticky). Choose the entities to display and preview their readings. If you have a measured total household load, select it directly. Map main load separately if it excludes the backup and EV circuits.
+3. In **ESPSticky → Configure → Pair a Sticky**, generate a six-digit code. On the Sticky, join Wi-Fi and enter the code under **Settings → second page → Home Assistant**. Confirm the pairing in Home Assistant after the Sticky displays the readings.
+4. Open **Configure → Entity mapping** to change the readings or **Remove a Sticky** to revoke a display's access.
 
-- **Home** groups solar production, daily yield, total load, and grid flow beside a vertical home-battery gauge. Four large tiles show the sample Home Assistant readings. Tap the weather icon to open the outlook.
-- **Solar** shows power flow and today's generation, load and export. Stop charging under **EV**, or use **Settings → Sample loads**, to see a zero-load branch disappear.
-- **EV** has sample Start/Stop controls, Normal and PV Surplus modes, and a current-limit picker. Starting and stopping require a second tap in a confirmation dialog. A preset changes the limit only after **Apply limit**.
-- **Settings → Display** defaults to **Fast**, which uses a fine black-and-white pattern for the weather shades and updates the changed area with partial refresh. **Gray4** uses the panel’s native grayscale and redraws the full screen. **B&W** uses partial refresh when **Settings → Battery → B&W saver** is enabled.
-- **Settings → Battery → Auto standby** defaults to on. In Fast mode on battery, the Sticky deep-sleeps after 30 seconds without movement, touch, or side-button activity. The dashboard stays visible. **Sync 1 min** opens the update period picker with presets from 30 seconds to 15 minutes. Each timer wake fetches sample readings, refreshes changed pixels, and returns to sleep. A side button wakes it for interaction. USB power keeps it awake after the next scheduled or button wake.
-- **Wake** is on the second Settings page beside **Sleep now**. Choose **Off**, **Motion**, or **Double tap** for automatic standby. **Off** leaves side-button and scheduled timer wake enabled. **Motion** uses the accelerometer. **Double tap** keeps the GT911 powered in gesture mode and accepts only a double tap to resume interaction. Other gestures return to standby with the same sync deadline. Double-tap wake passed three consecutive tests on battery. Its effect on battery life is still unmeasured. **Sleep now** and the Up + Down shortcut use side-button wake.
-- **Settings** has two pages. Swipe left or right in Settings, or tap the dots above the bottom tabs. The first page groups display, battery, rotation and sound. Wi-Fi setup, sample weather and data, and the sleep button are on the second page. Display mode, Battery Saver and orientation are saved. Four fixed angles and motion-based Auto rotation are available.
-- **Settings → Sound** has separate switches for **Touch beep**, **Wake chime**, and **Sleep chime**. The descending sleep chime is on by default and plays as the sleep screen redraws. When enabled, the rising wake chime plays on a side-button or double-tap wake. Enabling a sound plays a preview.
-- **Settings → Sample data → Live demo** opens Home in Fast mode and cycles simulated solar, load, battery, and EV readings every five seconds while awake. It continues on the standby timer when auto standby is active. Use the same switch to stop, or send `D1` or `D0` over USB at 115200 baud. To test standby over USB, send `S1` with Fast and Auto standby enabled. The test uses 8 seconds of idle time and a 15-second wake interval. Wake with a side button and send `S0` to end the test. Restarting also clears the USB test.
-- The side buttons work as an alternative to touch. **Up/Down** moves focus and **OK** activates the focused item. Hold **Up + Down** together for two seconds to start deep sleep. Release the held buttons, then press any side button to wake. **Sleep now** is also available in Settings.
-- The top bar reads the device battery from the BQ27220 gauge and the date and time from the onboard PCF8563 RTC. In landscape, the center also shows temperature and relative humidity from the Sticky's SHT40 sensor. Over USB at 115200 baud, send `Z+07:00` (using your UTC offset) to set the displayed time zone. To set the RTC itself, send the current UTC date and time in the format `T2026-12-30 12:32:00`.
+Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assistant's local HTTP listener available. Pairing uses UDP port **8767**. If the Home Assistant address or HTTP port changes, pair the Sticky again.
 
-## Set up Wi-Fi for the battery test
+In Fast mode on battery, each scheduled wake fetches one snapshot. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
 
-1. On a computer connected to the local network, run `python sample_feed.py --bind <LAN-IPv4>`. Use the computer's actual private IPv4 address. Use `--prefix` if the LAN uses a prefix length other than 24. The feed listens on TCP 8765 and answers same-LAN discovery on UDP 8766.
-2. On the Sticky, open **Settings**, swipe left or tap the second dot, and choose **Wi-Fi setup**. Select your 2.4 GHz network and enter its password on the Sticky. **Shift**, **#+=**, and **Show** help enter a password. Choose **Hidden** to enter a network name manually.
-3. Tap **Connect**. The Sticky checks the network and finds the sample feed automatically. If Wi-Fi connects before the sample feed is available, it offers **Find feed again**. Leave **Fast** and **Auto standby** enabled for the unplugged test.
+## Repository layout
 
-The sample server returns solar, main load, backup load, battery power, battery SOC and requested EV current in an `ESPSTICKY1` CSV line. The Sticky turns off Wi-Fi after each fetch. It keeps the last readings if the endpoint or Wi-Fi is unavailable. Keep the sample server running throughout the test. The local **Live demo** switch plays the built-in cycle independently of the Wi-Fi sample feed.
-
-To log the Sticky's own battery gauge during a run, start the feed with `--battery-log <path-to-csv>`. Each request received from the Sticky records its timestamp, battery percentage, power source and whether it fetched on a standby timer wake. A missed Wi-Fi request leaves a gap in the record. Use `--access-log <path-to-log>` if you also want the HTTP access log saved to a file.
-
-The first hardware checks are touch alignment at all four angles, Auto rotation, partial refresh on your panel revision, and wake from each side button. [Seeed Arduino display guide](https://www.seeedstudio.com/sticky/docs/en/device-guide/arduino-basics/) · [Seeed touch and low-power guide](https://www.seeedstudio.com/sticky/docs/en/device-guide/arduino-interaction/)
-
-## Where live data will connect
-
-`DashboardModel.h` defines the display data and sample values. `DashboardUi.cpp` renders that model. `StickyApp.cpp` handles local inputs, refresh, power, and the simulated EV actions. A Home Assistant MQTT adapter can replace the demo data source and route EV requests through the bridge when the entity mapping is ready.
+- [`custom_components/espsticky/`](custom_components/espsticky) contains the Home Assistant integration.
+- [`firmware/ESPSticky/`](firmware/ESPSticky) contains the Arduino sketch.
+- [`firmware/tools/sample_feed.py`](firmware/tools/sample_feed.py) serves sample readings for offline development and battery tests.
+- [`examples/homeassistant/sticky_dashboard.yaml`](examples/homeassistant/sticky_dashboard.yaml) is an optional standalone REST template.

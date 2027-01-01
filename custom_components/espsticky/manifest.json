@@ -1,0 +1,12 @@
+{
+  "domain": "espsticky",
+  "name": "ESPSticky",
+  "codeowners": ["@maxzerker"],
+  "config_flow": true,
+  "dependencies": ["http", "webhook"],
+  "documentation": "https://github.com/maxzerker/espsticky#readme",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/maxzerker/espsticky/issues",
+  "version": "0.1.0"
+}

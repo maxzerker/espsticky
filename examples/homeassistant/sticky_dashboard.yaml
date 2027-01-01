@@ -1,0 +1,103 @@
+# Home Assistant package. Replace the entity IDs under variables with your own.
+# If you aren't using packages, merge the template entry into your existing
+# template: list in configuration.yaml.
+# REST endpoint: GET /api/states/sensor.sticky_dashboard
+template:
+  - sensor:
+      - name: Sticky Dashboard
+        default_entity_id: sensor.sticky_dashboard
+        unique_id: espsticky_dashboard
+        state: "snapshot"
+        variables:
+          solar_power: sensor.replace_solar_power
+          total_load_power: sensor.replace_total_load_power
+          # Main load excludes the separately displayed backup and EV loads.
+          main_load_power: sensor.replace_main_load_power
+          backup_load_power: sensor.replace_backup_load_power
+
+          # Supply signed grid power, separate import/export, or both.
+          # Set grid_sign to -1 if signed power is positive when importing.
+          grid_power: sensor.replace_signed_grid_power
+          grid_sign: "1"
+          grid_import_power: sensor.replace_grid_import_power
+          grid_export_power: sensor.replace_grid_export_power
+
+          battery_soc: sensor.replace_home_battery_soc
+          # Set battery_sign to -1 if signed power is positive when discharging.
+          battery_power: sensor.replace_signed_battery_power
+          battery_sign: "1"
+          battery_charge_power: sensor.replace_battery_charge_power
+          battery_discharge_power: sensor.replace_battery_discharge_power
+
+          weather_entity: weather.replace_home_weather
+          ev_power: sensor.replace_ev_charger_power
+          ev_status: sensor.replace_ev_charger_status
+          ev_charging: binary_sensor.replace_ev_is_charging
+          ev_mode: select.replace_ev_charge_mode
+          ev_current_limit: number.replace_ev_current_limit
+          ev_session_energy: sensor.replace_ev_session_energy
+
+          # These sources should reset daily at local midnight.
+          solar_today_energy: sensor.replace_solar_energy_today
+          load_today_energy: sensor.replace_load_energy_today
+          export_today_energy: sensor.replace_export_energy_today
+
+        attributes:
+          snapshot: >-
+            {%- macro read_quantity(entity, units, returns) -%}
+              {%- set value = states(entity) -%}
+              {%- set multiplier = units.get(state_attr(entity, 'unit_of_measurement')) -%}
+              {%- do returns((value | float) * multiplier
+                             if multiplier is not none and is_number(value) else none) -%}
+            {%- endmacro -%}
+            {%- macro read_text(entity, returns) -%}
+              {%- do returns(states(entity) if has_value(entity) else none) -%}
+            {%- endmacro -%}
+            {%- set quantity = read_quantity | as_function -%}
+            {%- set text = read_text | as_function -%}
+            {%- set watts = {'W': 1, 'kW': 1000} -%}
+            {%- set kwh = {'Wh': 0.001, 'kWh': 1} -%}
+
+            {%- set grid = quantity(grid_power, watts) -%}
+            {%- set grid = grid * (grid_sign | int) if grid is not none else none -%}
+            {%- set imported = quantity(grid_import_power, watts) -%}
+            {%- set exported = quantity(grid_export_power, watts) -%}
+            {%- if grid is not none -%}
+              {%- set imported = [0, -grid] | max if imported is none else imported -%}
+              {%- set exported = [0, grid] | max if exported is none else exported -%}
+            {%- elif imported is not none and exported is not none -%}
+              {%- set grid = exported - imported -%}
+            {%- endif -%}
+
+            {%- set battery = quantity(battery_power, watts) -%}
+            {%- set charge = quantity(battery_charge_power, watts) -%}
+            {%- set discharge = quantity(battery_discharge_power, watts) -%}
+            {%- if battery is not none -%}
+              {%- set battery = battery * (battery_sign | int) -%}
+            {%- elif charge is not none and discharge is not none -%}
+              {%- set battery = charge - discharge -%}
+            {%- endif -%}
+
+            {%- set charging_state = text(ev_charging) -%}
+            {{ {
+              'schema_version': 1,
+              'solar_w': quantity(solar_power, watts),
+              'total_load_w': quantity(total_load_power, watts),
+              'main_load_w': quantity(main_load_power, watts),
+              'backup_load_w': quantity(backup_load_power, watts),
+              'grid_w': grid,
+              'grid_import_w': imported,
+              'grid_export_w': exported,
+              'battery_soc_pct': quantity(battery_soc, {'%': 1}),
+              'battery_w': battery,
+              'weather_condition': text(weather_entity),
+              'ev_power_w': quantity(ev_power, watts),
+              'ev_status': text(ev_status),
+              'ev_charging': (charging_state == 'on') if charging_state in ['on', 'off'] else none,
+              'ev_mode': text(ev_mode),
+              'ev_current_limit_a': quantity(ev_current_limit, {'A': 1, 'mA': 0.001}),
+              'ev_session_kwh': quantity(ev_session_energy, kwh),
+              'solar_today_kwh': quantity(solar_today_energy, kwh),
+              'load_today_kwh': quantity(load_today_energy, kwh),
+              'export_today_kwh': quantity(export_today_energy, kwh)
+            } }}

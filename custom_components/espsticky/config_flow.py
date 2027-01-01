@@ -1,0 +1,102 @@
+"""Pair Sticky displays and map their readings in Home Assistant."""
+
+from time import monotonic
+
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.core import callback
+from homeassistant.helpers import selector
+
+from . import DOMAIN, current_mapping
+from .snapshot import ENTITY_DOMAINS, snapshot
+
+
+def mapping_schema(current):
+    fields = {
+        vol.Optional(key, description={"suggested_value": current[key]} if key in current else {}):
+            selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
+        for key, domains in ENTITY_DOMAINS.items()
+    }
+    for key in ("grid_positive_import", "battery_positive_discharge"):
+        fields[vol.Optional(key, default=current.get(key, False))] = selector.BooleanSelector()
+    return vol.Schema(fields)
+
+
+def preview(hass, mapping):
+    values = snapshot(hass.states, mapping)
+    readings = (("Solar", "solar_w", " W"), ("Total load", "total_load_w", " W"),
+                ("Grid export", "grid_export_w", " W"), ("Battery", "battery_soc_pct", "%"),
+                ("Weather", "weather_condition", ""), ("EV", "ev_power_w", " W"))
+    return "\n".join(
+        f"- {title}: {values[key]}{unit}" if values[key] is not None else f"- {title}: unavailable"
+        for title, key, unit in readings
+    )
+
+
+class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    VERSION = 1
+
+    async def async_step_user(self, user_input=None):
+        await self.async_set_unique_id(DOMAIN)
+        self._abort_if_unique_id_configured()
+        if user_input is not None:
+            self._mapping = user_input
+            return await self.async_step_review()
+        return self.async_show_form(step_id="user", data_schema=mapping_schema({}))
+
+    async def async_step_review(self, user_input=None):
+        if user_input is not None:
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(title="ESPSticky", data={"mapping": self._mapping})
+        return self.async_show_form(step_id="review", data_schema=vol.Schema({}),
+                                    description_placeholders={"preview": preview(self.hass, self._mapping)})
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return OptionsFlow()
+
+
+class OptionsFlow(config_entries.OptionsFlow):
+    _pairing = None
+
+    async def async_step_init(self, user_input=None):
+        menu = ["mapping", "preview", "pair"]
+        if self.config_entry.runtime_data.devices:
+            menu.append("revoke")
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_mapping(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(data={"mapping": user_input})
+        return self.async_show_form(step_id="mapping", data_schema=mapping_schema(current_mapping(self.config_entry)))
+
+    async def async_step_preview(self, user_input=None):
+        if user_input is not None:
+            return await self.async_step_init()
+        return self.async_show_form(step_id="preview", data_schema=vol.Schema({}),
+                                    description_placeholders={"preview": preview(self.hass, current_mapping(self.config_entry))})
+
+    async def async_step_pair(self, user_input=None):
+        bridge = self.config_entry.runtime_data
+        if bridge.discovery is None:
+            return self.async_abort(reason="local_http_unavailable")
+        errors = {}
+        if user_input is not None and self._pairing and self._pairing is bridge.pairing and self._pairing.device_id:
+            return self.async_create_entry(data=dict(self.config_entry.options))
+        if self._pairing is None or self._pairing is not bridge.pairing or self._pairing.attempts <= 0 or monotonic() >= self._pairing.deadline:
+            self._pairing = await bridge.start_pairing()
+            if user_input is not None:
+                errors["base"] = "new_code"
+        elif user_input is not None:
+            errors["base"] = "pairing_pending"
+        return self.async_show_form(step_id="pair", data_schema=vol.Schema({}), errors=errors,
+                                    description_placeholders={"code": self._pairing.code})
+
+    async def async_step_revoke(self, user_input=None):
+        bridge = self.config_entry.runtime_data
+        if user_input is not None:
+            await bridge.revoke(self.hass, user_input["device"])
+            return self.async_create_entry(data=dict(self.config_entry.options))
+        devices = {device_id: f"Sticky {device_id[-6:].upper()}" for device_id in bridge.devices}
+        return self.async_show_form(step_id="revoke", data_schema=vol.Schema({vol.Required("device"): vol.In(devices)}))

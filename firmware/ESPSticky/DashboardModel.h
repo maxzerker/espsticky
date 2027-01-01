@@ -38,6 +38,7 @@ constexpr int kSampleBackupWatts = 360;
 constexpr int kSampleBatteryWatts = 820;
 constexpr int kSampleBatterySoc = 64;
 constexpr uint8_t kSampleEvRequestAmps = 16;
+constexpr int kUnavailableReading = INT32_MIN;
 
 struct DashboardData {
   int solarWatts = kSampleSolarWatts;
@@ -63,6 +64,18 @@ struct DashboardData {
   uint8_t evLimit = 16;
   uint8_t evRequestAmps = kSampleEvRequestAmps;
   Weather weather = Weather::PartlyCloudy;
+  bool homeAssistant = false;
+  bool haWeatherIcon = false;
+  int haTotalLoad = kUnavailableReading;
+  int haGrid = kUnavailableReading;
+  int haImport = kUnavailableReading;
+  int haExport = kUnavailableReading;
+  int haEvPower = kUnavailableReading;
+  int haEvCurrentTenths = kUnavailableReading;
+  int8_t haEvCharging = -1;
+  char haWeather[32] = {};
+  char haEvStatus[32] = {};
+  char haEvMode[32] = {};
 
   int chargerAmps() const {
     if (!evCharging) return 0;
@@ -73,10 +86,12 @@ struct DashboardData {
     if (surplusAmps < kCurrentPresets[0]) return 0;
     return surplusAmps < requested ? surplusAmps : requested;
   }
-  int chargerWatts() const { return chargerAmps() * 230; }
-  int loadWatts() const { return homeWatts + backupWatts + chargerWatts(); }
-  int gridWatts() const { return solarWatts - loadWatts() - batteryWatts; }
+  int chargerWatts() const { return homeAssistant ? haEvPower : chargerAmps() * 230; }
+  int loadWatts() const { return homeAssistant ? haTotalLoad : homeWatts + backupWatts + chargerWatts(); }
+  int gridWatts() const { return homeAssistant ? haGrid : solarWatts - loadWatts() - batteryWatts; }
   const char *chargerStatus() const {
+    if (homeAssistant) return haEvStatus[0] ? haEvStatus : haEvCharging < 0 ? "Unavailable" :
+                              haEvCharging ? "Charging" : "Not charging";
     if (!evCharging) return "Stopped";
     return chargerAmps() ? "Charging" : "Waiting for surplus";
   }
@@ -108,7 +123,13 @@ struct Settings {
   bool sleepChime = true;
 };
 
-enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake };
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant };
+
+struct HomeAssistantPairView {
+  char code[7] = {};
+  bool connecting = false;
+  const char *message = nullptr;
+};
 
 struct WifiCandidate {
   char ssid[33] = {};

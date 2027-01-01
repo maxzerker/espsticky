@@ -122,6 +122,7 @@ DashboardData data;
 Settings settings;
 ViewState view;
 WifiSetupView wifiSetup;
+HomeAssistantPairView haPairing;
 
 struct RetainedDemo {
   uint8_t page;
@@ -493,11 +494,44 @@ void selectWifiNetwork(uint8_t index) {
 }
 
 bool useNetworkSamples() {
-  return settings.displayMode == DisplayMode::Fast && !view.liveDemo && StickyNetwork::configured();
+  return (data.homeAssistant || settings.displayMode == DisplayMode::Fast) && !view.liveDemo && StickyNetwork::configured();
+}
+
+void closeHomeAssistantPair() {
+  StickyNetwork::stop();
+  haPairing = {};
+  view.modal = Modal::None;
+  view.focused = -1;
+  lastActivity = millis();
+  requestPaint();
 }
 
 void pollNetwork(uint32_t now) {
   const StickyNetwork::FetchContext context{digitalRead(kExternalPower) == LOW, false};
+  if (view.modal == Modal::HomeAssistant) {
+    if (now - lastActivity >= 3 * 60 * 1000UL) {
+      closeHomeAssistantPair();
+      return;
+    }
+    if (!haPairing.connecting) return;
+    const auto result = StickyNetwork::pollHomeAssistantPair(preferences, data, haPairing.code);
+    if (result == StickyNetwork::PairResult::Waiting) return;
+    if (result == StickyNetwork::PairResult::Paired) {
+      closeHomeAssistantPair();
+      view.page = Page::Home;
+      nextSampleSync = millis() + (data.sampleFeedOnline ? kAwakeSyncSeconds * 1000 : 0);
+      return;
+    }
+    haPairing.connecting = false;
+    if (result == StickyNetwork::PairResult::JoinFailed) haPairing.message = "Couldn't join Wi-Fi";
+    else if (result == StickyNetwork::PairResult::NotFound) haPairing.message = "Open Pair a Sticky in Home Assistant";
+    else if (result == StickyNetwork::PairResult::Rejected) haPairing.message = "Code rejected. Check it in Home Assistant";
+    else haPairing.message = "Couldn't save pairing. Generate a new code";
+    view.focused = -1;
+    lastActivity = millis();
+    requestPaint();
+    return;
+  }
   if (view.modal == Modal::WifiSetup) {
     if (now - lastActivity >= kWifiSetupIdleMs) {
       closeWifiSetup();
@@ -536,7 +570,7 @@ void pollNetwork(uint32_t now) {
   if (!useNetworkSamples() || static_cast<int32_t>(now - nextSampleSync) < 0) return;
   nextSampleSync = now + kAwakeSyncSeconds * 1000;
   if (now - lastBatteryPoll > 1000) readStickyBattery(now);
-  StickyNetwork::startSync();
+  if (!StickyNetwork::startSync(data, context)) requestPaint();
 }
 
 void readStickyBattery(uint32_t now) {
@@ -763,6 +797,7 @@ void advanceSampleReadings(uint32_t now) {
 }
 
 void setLiveDemo(bool enabled, uint32_t now) {
+  if (data.homeAssistant) return;
   if (enabled == view.liveDemo) return;
   if (enabled) {
     StickyNetwork::stopSync();
@@ -872,11 +907,11 @@ bool restorePanelBaseline(Panel_EPaper &panel) {
 
 bool paint(bool cleaning, bool standbyRefresh = false) {
   const uint32_t renderStart = millis();
-  ui.paint(data, settings, view, wifiSetup);
+  ui.paint(data, settings, view, wifiSetup, haPairing);
   auto &panel = static_cast<Panel_EPaper &>(display.panel());
   const bool grayscale = settings.displayMode == DisplayMode::Gray4;
   const bool allowPartial = !grayscale && (settings.displayMode == DisplayMode::Fast || settings.batterySaver ||
-                                           view.modal == Modal::WifiSetup);
+                                           view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant);
   const auto *frame = panel.frameBuffer();
   const size_t frameSize = panel.frameBufferSize();
   const uint32_t refreshStart = millis();
@@ -884,6 +919,7 @@ bool paint(bool cleaning, bool standbyRefresh = false) {
     const Box region = changedMonoRegion(frame, panel.driver().nativeWidth(), panel.driver().nativeHeight());
     if (!region.w) {
       if (view.liveDemo || standbyRefresh) Serial1.println("No pixels changed; refresh skipped");
+      StickyNetwork::recordScreenRefresh(StickyNetwork::ScreenRefresh::Skipped, 0);
       return true;
     }
     if ((standbyRefresh || partialUpdates < kPartialCleanInterval) &&
@@ -891,10 +927,12 @@ bool paint(bool cleaning, bool standbyRefresh = false) {
       panelBaselinePending = false;
       const auto result = display.refreshPartial(region.x, region.y, region.w, region.h);
       if (result.ok()) {
+        const uint32_t refreshMs = millis() - refreshStart;
         memcpy(previousMonoFrame, frame, frameSize);
         if (partialUpdates < kPartialCleanInterval) ++partialUpdates;
         Serial1.printf("Partial refresh %dx%d: draw %lu ms, panel %lu ms\n",
-                       region.w, region.h, refreshStart - renderStart, millis() - refreshStart);
+                       region.w, region.h, refreshStart - renderStart, refreshMs);
+        StickyNetwork::recordScreenRefresh(StickyNetwork::ScreenRefresh::Partial, refreshMs);
         return true;
       }
       Serial1.printf("Partial refresh: %s\n", result.message);
@@ -902,9 +940,13 @@ bool paint(bool cleaning, bool standbyRefresh = false) {
   }
   panelBaselinePending = false;
   const auto result = display.refresh();
+  const uint32_t refreshMs = millis() - refreshStart;
   if (!result.ok()) Serial1.printf("Display refresh: %s\n", result.message);
   else Serial1.printf("%s refresh: draw %lu ms, panel %lu ms\n", grayscale ? "Gray4" : "Full",
-                      refreshStart - renderStart, millis() - refreshStart);
+                      refreshStart - renderStart, refreshMs);
+  const auto refresh = !result.ok() ? StickyNetwork::ScreenRefresh::Failed
+                                   : (grayscale ? StickyNetwork::ScreenRefresh::Gray4 : StickyNetwork::ScreenRefresh::Full);
+  StickyNetwork::recordScreenRefresh(refresh, refreshMs);
   previousMonoValid = result.ok() && !grayscale && frame && rememberMonoFrame(panel, frame);
   partialUpdates = 0;
   return result.ok();
@@ -965,6 +1007,14 @@ bool selectSettingsPage(SettingsPage page) {
 
 void activate(TouchTarget pressed) {
   if (pressed.action == Action::None) return;
+  if (data.homeAssistant) {
+    switch (pressed.action) {
+      case Action::Charger: case Action::ConfirmCharge: case Action::ChargeMode:
+      case Action::EditCurrent: case Action::PickCurrent: case Action::ApplyCurrent:
+      case Action::Weather: case Action::SampleLoad: case Action::LiveDemo: return;
+      default: break;
+    }
+  }
   switch (pressed.action) {
     case Action::None: break;
     case Action::Page:
@@ -1071,7 +1121,7 @@ void activate(TouchTarget pressed) {
         return;
       }
       if (view.liveDemo) setLiveDemo(false, millis());
-      if (mode != DisplayMode::Fast) StickyNetwork::stopSync();
+      if (mode != DisplayMode::Fast && !data.homeAssistant) StickyNetwork::stopSync();
       else nextSampleSync = millis();
       if (settingsReady) preferences.putUChar("displayMode", pressed.value);
       break;
@@ -1091,6 +1141,38 @@ void activate(TouchTarget pressed) {
     case Action::WifiSetup:
       beginWifiSetup();
       break;
+    case Action::HomeAssistant:
+      if (view.liveDemo) setLiveDemo(false, millis());
+      StickyNetwork::stop();
+      haPairing = {};
+      if (!StickyNetwork::configured()) haPairing.message = "Set up Wi-Fi first";
+      view.modal = Modal::HomeAssistant;
+      lastActivity = millis();
+      break;
+    case Action::HaDigit: {
+      if (view.modal != Modal::HomeAssistant || haPairing.connecting || pressed.value > 9) return;
+      const size_t length = strlen(haPairing.code);
+      if (length == sizeof(haPairing.code) - 1) return;
+      haPairing.code[length] = '0' + pressed.value;
+      haPairing.message = nullptr;
+      break;
+    }
+    case Action::HaErase: {
+      if (view.modal != Modal::HomeAssistant || haPairing.connecting) return;
+      const size_t length = strlen(haPairing.code);
+      if (length) haPairing.code[length - 1] = '\0';
+      haPairing.message = nullptr;
+      break;
+    }
+    case Action::HaSubmit:
+      if (view.modal != Modal::HomeAssistant || haPairing.connecting || strlen(haPairing.code) != 6) return;
+      if (!StickyNetwork::configured()) haPairing.message = "Set up Wi-Fi first";
+      else if (!settingsReady || !StickyNetwork::startHomeAssistantPair()) haPairing.message = "Couldn't start pairing";
+      else haPairing.connecting = true;
+      break;
+    case Action::HaCancel:
+      closeHomeAssistantPair();
+      return;
     case Action::WifiOption:
       useWifiControl(static_cast<WifiControl>(pressed.value));
       return;
@@ -1240,7 +1322,7 @@ void pollTouch(uint32_t now) {
     gesture.down = true;
     gesture.canceled = !inputArmed || sleepChord != SleepChord::Idle;
     gesture.settingsSwipe = view.page == Page::Settings && view.modal == Modal::None && ui.settingsSwipeArea(x, y);
-    if (view.modal != Modal::WifiSetup) {
+    if (view.modal != Modal::WifiSetup && view.modal != Modal::HomeAssistant) {
       Serial1.printf("Touch %u deg: raw (%d, %d), screen (%d, %d), action %u\n",
                      90U * quarterTurns, rawX, rawY, x, y, static_cast<unsigned>(ui.hit(x, y).action));
     }
@@ -1486,7 +1568,7 @@ bool flushPendingPaint(bool standbyRefresh = false) {
 
 void sleepAutomatically(bool afterTimerSync = false) {
   if (!autoStandbyOnBattery() || buttonHeld() || standbyButtonPressed || gesture.down || !previousMonoValid ||
-      view.modal == Modal::WifiSetup || StickyNetwork::syncActive()) return;
+      view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant || StickyNetwork::syncActive()) return;
   const uint32_t syncSeconds = testStandbyOnUsb ? kTestSyncSeconds : settings.standbySeconds;
   const uint32_t sleepMs = syncSeconds * 1000 - (afterTimerSync ? min(millis(), (syncSeconds - 1) * 1000UL) : 0);
   const uint64_t sleepUs = static_cast<uint64_t>(sleepMs) * 1000;
@@ -1542,6 +1624,7 @@ void ARDUINO_ISR_ATTR noteStandbyTouchInterrupt() {
 void sleepNow() {
   sleepRequested = false;
   if (view.modal == Modal::WifiSetup) closeWifiSetup();
+  if (view.modal == Modal::HomeAssistant) closeHomeAssistantPair();
   view.sleeping = true;
   view.focused = -1;
   if (settings.sleepChime) {
@@ -1642,14 +1725,16 @@ void stickySetup() {
   } else if (buttonWake) {
     if (retainedDemo.page <= static_cast<uint8_t>(Page::Settings)) view.page = static_cast<Page>(retainedDemo.page);
     if (retainedDemo.settingsPage == SettingsPage::More) view.settingsPage = SettingsPage::More;
-    if (retainedDemo.weather < static_cast<uint8_t>(Weather::Count)) data.weather = static_cast<Weather>(retainedDemo.weather);
-    for (uint8_t limit : kCurrentPresets) if (limit == retainedDemo.amps) data.evLimit = limit;
-    data.evCharging = retainedDemo.charging;
-    data.evPvSurplus = retainedDemo.pvSurplus;
-    data.sampleHomeEnabled = retainedDemo.homeLoad;
-    data.sampleBackupEnabled = retainedDemo.backupLoad;
-    data.homeWatts = retainedDemo.homeLoad ? kSampleHomeWatts : 0;
-    data.backupWatts = retainedDemo.backupLoad ? kSampleBackupWatts : 0;
+    if (!data.homeAssistant) {
+      if (retainedDemo.weather < static_cast<uint8_t>(Weather::Count)) data.weather = static_cast<Weather>(retainedDemo.weather);
+      for (uint8_t limit : kCurrentPresets) if (limit == retainedDemo.amps) data.evLimit = limit;
+      data.evCharging = retainedDemo.charging;
+      data.evPvSurplus = retainedDemo.pvSurplus;
+      data.sampleHomeEnabled = retainedDemo.homeLoad;
+      data.sampleBackupEnabled = retainedDemo.backupLoad;
+      data.homeWatts = retainedDemo.homeLoad ? kSampleHomeWatts : 0;
+      data.backupWatts = retainedDemo.backupLoad ? kSampleBackupWatts : 0;
+    }
   }
   if ((buttonWake || doubleTapWake) && settings.wakeChime) {
     Serial1.println("Playing wake chime");
@@ -1672,7 +1757,7 @@ void stickySetup() {
     // Rebuild the frame that is still visible before changing any readings.
     view = standbySnapshot.view;
     auto &panel = static_cast<Panel_EPaper &>(display.panel());
-    ui.paint(data, settings, view, wifiSetup);
+    ui.paint(data, settings, view, wifiSetup, haPairing);
     previousMonoValid = panel.frameBuffer() && rememberMonoFrame(panel, panel.frameBuffer());
     panelBaselinePending = previousMonoValid;
     partialUpdates = standbySnapshot.partialUpdates;
@@ -1683,7 +1768,7 @@ void stickySetup() {
   readStickyClimate(now);
   if (timerWake && !doubleTapWake && !standbyButtonPressed && !buttonHeld()) {
     if (useNetworkSamples()) {
-      if (StickyNetwork::startSync()) {
+      if (StickyNetwork::startSync(data, {digitalRead(kExternalPower) == LOW, true})) {
         while (!standbyButtonPressed && !buttonHeld() &&
                !StickyNetwork::pollSync(preferences, data, {digitalRead(kExternalPower) == LOW, true})) {
           if (standbyTouchInterrupted) {
@@ -1752,7 +1837,7 @@ void stickyLoop() {
   if (sleepChord == SleepChord::Idle && !(gesture.down && gesture.settingsSwipe) &&
       (!nextKeyboardRedraw || (!gesture.down && static_cast<int32_t>(now - nextKeyboardRedraw) >= 0))) {
     nextKeyboardRedraw = 0;
-    flushPendingPaint(view.modal == Modal::WifiSetup);
+    flushPendingPaint(view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant);
   }
   const uint32_t idleMs = testStandbyOnUsb ? kTestIdleMs : kStandbyIdleMs;
   if (standbyEligible && inputArmed && sleepChord == SleepChord::Idle && millis() - lastActivity >= idleMs) sleepAutomatically();

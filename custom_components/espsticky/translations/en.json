@@ -1,0 +1,91 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Map dashboard readings",
+        "description": "Choose the entities to display. You can leave unavailable readings blank and edit the mapping later.",
+        "data": {
+          "solar_power": "Solar production power",
+          "total_load_power": "Total household load power",
+          "main_load_power": "Main load excluding backup and EV",
+          "backup_load_power": "Backup load power",
+          "grid_power": "Signed grid power",
+          "grid_import_power": "Grid import power",
+          "grid_export_power": "Grid export power",
+          "battery_soc": "Home battery state of charge",
+          "battery_power": "Signed battery power",
+          "battery_charge_power": "Battery charging power",
+          "battery_discharge_power": "Battery discharging power",
+          "weather": "Current weather",
+          "ev_power": "EV charging power",
+          "ev_status": "EV charger status",
+          "ev_charging": "EV currently charging",
+          "ev_mode": "EV charger mode",
+          "ev_current_limit": "EV charger current limit",
+          "ev_session_energy": "EV session energy",
+          "solar_today_energy": "Solar energy produced today",
+          "load_today_energy": "Household energy used today",
+          "export_today_energy": "Grid energy exported today",
+          "grid_positive_import": "Positive signed grid power means import",
+          "battery_positive_discharge": "Positive signed battery power means discharge"
+        }
+      },
+      "review": {
+        "title": "Preview dashboard readings",
+        "description": "{preview}\n\nSave to create ESPSticky. Then open Configure → Pair a Sticky."
+      }
+    },
+    "abort": { "already_configured": "ESPSticky is already configured. Open Configure to add another display." }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ESPSticky",
+        "menu_options": { "mapping": "Entity mapping", "preview": "Preview readings", "pair": "Pair a Sticky", "revoke": "Remove a Sticky" }
+      },
+      "mapping": {
+        "title": "Edit entity mapping",
+        "data": {
+          "solar_power": "Solar production power",
+          "total_load_power": "Total household load power",
+          "main_load_power": "Main load excluding backup and EV",
+          "backup_load_power": "Backup load power",
+          "grid_power": "Signed grid power",
+          "grid_import_power": "Grid import power",
+          "grid_export_power": "Grid export power",
+          "battery_soc": "Home battery state of charge",
+          "battery_power": "Signed battery power",
+          "battery_charge_power": "Battery charging power",
+          "battery_discharge_power": "Battery discharging power",
+          "weather": "Current weather",
+          "ev_power": "EV charging power",
+          "ev_status": "EV charger status",
+          "ev_charging": "EV currently charging",
+          "ev_mode": "EV charger mode",
+          "ev_current_limit": "EV charger current limit",
+          "ev_session_energy": "EV session energy",
+          "solar_today_energy": "Solar energy produced today",
+          "load_today_energy": "Household energy used today",
+          "export_today_energy": "Grid energy exported today",
+          "grid_positive_import": "Positive signed grid power means import",
+          "battery_positive_discharge": "Positive signed battery power means discharge"
+        }
+      },
+      "preview": { "title": "Preview readings", "description": "{preview}" },
+      "pair": {
+        "title": "Pair a Sticky",
+        "description": "On the Sticky, open Settings → second page → Home Assistant. Enter **{code}**. The code expires in three minutes. Click Submit after the Sticky shows Home Assistant readings."
+      },
+      "revoke": {
+        "title": "Remove a Sticky",
+        "description": "The selected Sticky will lose access to dashboard readings until it pairs again.",
+        "data": { "device": "Sticky" }
+      }
+    },
+    "error": {
+      "new_code": "The previous code is no longer active. Use the new code shown above.",
+      "pairing_pending": "Waiting for the Sticky. Enter the code on the display, then submit again."
+    },
+    "abort": { "local_http_unavailable": "This preview needs Home Assistant’s local HTTP listener for pairing." }
+  }
+}

@@ -25,7 +25,8 @@ enum class Action : uint8_t {
   None, Page, SolarView, History, Outlook, Close, Charger, ChargeMode,
   EditCurrent, PickCurrent, ApplyCurrent, Rotation, BatterySaver, Weather, SampleLoad, Sleep, DisplayMode,
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
-  WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake
+  WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake,
+  HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel
 };
 
 struct TouchTarget {
@@ -39,7 +40,8 @@ struct TouchTarget {
 class DashboardUi {
  public:
   explicit DashboardUi(Seeed_GFX &display) : display_(display) {}
-  void paint(const DashboardData &data, const Settings &settings, const ViewState &view, const WifiSetupView &wifi);
+  void paint(const DashboardData &data, const Settings &settings, const ViewState &view,
+             const WifiSetupView &wifi, const HomeAssistantPairView &pairing);
   TouchTarget hit(int x, int y) const;
   TouchTarget target(int index) const;
   int moveFocus(int index, int step) const;
@@ -86,7 +88,8 @@ class DashboardUi {
   void standbyWakePicker(StandbyWake wake);
   void currentPicker(const DashboardData &data, uint8_t current);
   void chargeConfirmation(const DashboardData &data, bool start);
-  void outlook(Weather weather);
+  void outlook(const DashboardData &data);
   void wifiSetup(const WifiSetupView &wifi);
+  void homeAssistantPairing(const HomeAssistantPairView &pairing);
   void weatherIcon(Weather weather, int x, int y, uint16_t ink, uint16_t paper);
 };
