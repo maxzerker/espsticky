@@ -290,7 +290,7 @@ void DashboardUi::header(const DashboardData &data, bool sleeping) {
     for (char *c = name; *c; ++c) if (*c < ' ' || *c > '~') *c = '?';
     char status[18];
     if (data.sampleFeedOnline) snprintf(status, sizeof(status), "%d dBm", data.wifiRssi);
-    else strlcpy(status, data.wifiRssi ? "No feed" : "No Wi-Fi", sizeof(status));
+    else strlcpy(status, data.wifiRssi ? (data.homeAssistant ? "HA offline" : "No feed") : "No Wi-Fi", sizeof(status));
     if (portrait_) {
       display_.setFreeFont(&FreeSansBold12pt7b);
       const int remaining = wifiRight - kMargin - display_.textWidth(data.stickyDateTime, 1) - 9;
@@ -920,7 +920,8 @@ void DashboardUi::settingsDots(Box pager, SettingsPage active) {
 }
 
 void DashboardUi::settingsPage(const DashboardData &data, const Settings &settings, const ViewState &view) {
-  constexpr int rowCount = 4;
+  const bool devicePage = view.settingsPage == SettingsPage::Device;
+  const int rowCount = !devicePage && data.homeAssistant ? 3 : 4;
   const Box pager{body_.x, body_.bottom() - 38, body_.w, 38};
   const int rowHeight = (pager.y - body_.y - 6) / rowCount;
   for (int index = 1; index < rowCount; ++index) {
@@ -940,7 +941,7 @@ void DashboardUi::settingsPage(const DashboardData &data, const Settings &settin
     return portrait_ ? Box{body_.x, y - 15, body_.w, 60} : Box{body_.right() - width, y - 25, width, 50};
   };
 
-  if (view.settingsPage == SettingsPage::Device) {
+  if (devicePage) {
     label(0, "Display");
     if (settings.displayMode != DisplayMode::Monochrome) {
       const int y = portrait_ ? centerY(0) - 48 : centerY(0) - 8;
@@ -980,30 +981,35 @@ void DashboardUi::settingsPage(const DashboardData &data, const Settings &settin
     button(column(soundActions, 1, 3, 6), "Wake chime", settings.wakeChime, Action::WakeChime);
     button(column(soundActions, 2, 3, 6), "Sleep chime", settings.sleepChime, Action::SleepChime);
   } else {
-    label(0, "Network");
-    const Box network = options(0, 396);
-    button(column(network, 0, 2, 6), "Wi-Fi setup", false, Action::WifiSetup);
-    button(column(network, 1, 2, 6), "Home Assistant", false, Action::HomeAssistant);
+    const bool wifiSaved = data.wifiSsid[0];
+    label(0, "Wi-Fi", wifiSaved ? "Network saved" : "Not set up");
+    button(options(0, 204), wifiSaved ? "Change Wi-Fi" : "Set up Wi-Fi", false, Action::WifiSetup);
 
-    if (data.homeAssistant) {
-      label(1, "Home Assistant");
-      button(options(1, 204), data.sampleFeedOnline ? "Live readings" : "Offline", false, Action::None, 0, false);
+    const bool paired = data.homeAssistant;
+    label(1, "Home Assistant", paired ? (data.sampleFeedOnline ? "Paired (online)" : "Paired (offline)") : "Not paired");
+    if (paired && !data.sampleFeedOnline) {
+      const Box pairingActions = options(1, 396);
+      button(column(pairingActions, 0, 2, 6), "Retry sync", false, Action::RetryHomeAssistant);
+      button(column(pairingActions, 1, 2, 6), "Pair again", false, Action::HomeAssistant);
     } else {
-      label(1, "Sample weather");
-      button(options(1, 204), kWeather[static_cast<int>(data.weather)].name, false, Action::Weather);
-      label(2, "Sample data");
-      const Box sampleActions = options(2, 396);
-      button(column(sampleActions, 0, 3, 6), "Home", data.sampleHomeEnabled, Action::SampleLoad, 0);
-      button(column(sampleActions, 1, 3, 6), "Backup", data.sampleBackupEnabled, Action::SampleLoad, 1);
-      button(column(sampleActions, 2, 3, 6), "Live demo", view.liveDemo, Action::LiveDemo);
+      button(options(1, 204), paired ? "Pair again" : "Pair Sticky", false, Action::HomeAssistant);
     }
 
-    label(3, "Sleep & wake", "Hold Up + Down for 2 seconds");
-    const Box sleepActions = options(3, 340);
+    label(2, "Sleep & wake", "Hold Up + Down for 2 seconds");
+    const Box sleepActions = options(2, 340);
     char wake[20];
     snprintf(wake, sizeof(wake), "Wake: %s", kStandbyWakeNames[static_cast<int>(settings.standbyWake)]);
     button(column(sleepActions, 0, 2, 6), wake, false, Action::EditStandbyWake);
     button(column(sleepActions, 1, 2, 6), "Sleep now", false, Action::Sleep);
+
+    if (!paired) {
+      label(3, "Sample data", kWeather[static_cast<int>(data.weather)].name);
+      const Box sampleActions = options(3, 460);
+      button(column(sampleActions, 0, 4, 6), "Weather", false, Action::Weather);
+      button(column(sampleActions, 1, 4, 6), "Home load", data.sampleHomeEnabled, Action::SampleLoad, 0);
+      button(column(sampleActions, 2, 4, 6), "Backup", data.sampleBackupEnabled, Action::SampleLoad, 1);
+      button(column(sampleActions, 3, 4, 6), "Live demo", view.liveDemo, Action::LiveDemo);
+    }
   }
   settingsDots(pager, view.settingsPage);
 }

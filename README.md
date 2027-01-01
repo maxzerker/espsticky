@@ -14,7 +14,7 @@ For a manual install, copy [`custom_components/espsticky`](custom_components/esp
 
 1. [Build and flash the Arduino firmware](firmware/README.md) from the same repository version as the integration.
 2. [Add ESPSticky to Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=espsticky). Open the relevant mapping categories and preview their readings. If you have a measured total household load, select it directly. Map main load separately if it excludes the backup and EV circuits.
-3. In **ESPSticky → Configure → Pair a Sticky**, generate a six-digit code. On the Sticky, join Wi-Fi and enter the code under **Settings → second page → Home Assistant**. Confirm the pairing in Home Assistant after the Sticky displays the readings.
+3. In **ESPSticky → Configure → Pair a Sticky**, generate a six-digit code. On the Sticky, join Wi-Fi and open **Settings → second page**. Under **Home Assistant**, choose **Pair Sticky** and enter the code. Confirm the pairing in Home Assistant after the Sticky displays the readings.
 4. Open **Configure → Entity mapping** to change the readings or **Remove a Sticky** to revoke a display's access.
 
 Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assistant's local HTTP listener available. Pairing uses UDP port **8767**. If the Home Assistant address or HTTP port changes, pair the Sticky again.

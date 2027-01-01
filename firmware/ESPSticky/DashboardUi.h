@@ -27,7 +27,7 @@ enum class Action : uint8_t {
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
   WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake,
   HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel, HomeRooms, HomeRoom, HomeFilter,
-  HomePage, HomeControl, ConfirmHomeControl
+  HomePage, HomeControl, ConfirmHomeControl, RetryHomeAssistant
 };
 
 struct TouchTarget {

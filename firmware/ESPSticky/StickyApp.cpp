@@ -8,6 +8,7 @@
 #include <panel/Panel_EPaper.h>
 #include <runtime/ProductCatalog.h>
 #include <algorithm>
+#include <iterator>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -76,6 +77,7 @@ constexpr uint32_t kClimatePollMs = 60000;
 constexpr uint32_t kLiveDemoIntervalMs = 5000;
 constexpr uint32_t kStandbyIdleMs = 30000;
 constexpr uint32_t kAwakeSyncSeconds = 60;
+constexpr uint32_t kHomeAssistantRetryMs[] = {5000, 15000, 30000};
 constexpr uint32_t kTestIdleMs = 8000;
 constexpr uint32_t kTestSyncSeconds = 15;
 constexpr int kMotionDelta = 1500; // Approximately 0.09 g at +/-2 g.
@@ -223,6 +225,7 @@ int16_t rtcOffsetMinutes = 0;
 uint32_t inputReadyAt = 0;
 uint32_t lastActivity = 0;
 uint32_t nextSampleSync = 0;
+size_t homeAssistantRetryCount = 0;
 uint32_t nextKeyboardRedraw = 0;
 
 void setOutput(int pin, uint8_t level) {
@@ -509,6 +512,19 @@ bool showingSolarHistory() {
          (data.historyEnabled(History::Production) || data.historyEnabled(History::Export));
 }
 
+void scheduleHomeAssistantRetry(uint32_t now) {
+  if (!data.homeAssistant) return;
+  if (data.sampleFeedOnline) {
+    homeAssistantRetryCount = 0;
+    return;
+  }
+  if (digitalRead(kExternalPower) == LOW || testStandbyOnUsb ||
+      homeAssistantRetryCount >= std::size(kHomeAssistantRetryMs)) return;
+  const uint32_t delayMs = kHomeAssistantRetryMs[homeAssistantRetryCount++];
+  nextSampleSync = now + delayMs;
+  Serial1.printf("Home Assistant retry in %lu ms\n", static_cast<unsigned long>(delayMs));
+}
+
 void closeHomeAssistantPair() {
   StickyNetwork::stop();
   haPairing = {};
@@ -543,7 +559,9 @@ void pollNetwork(uint32_t now) {
     view.homeActionResult = result;
     if (result == HomeActionResult::Sent) view.modal = Modal::None;
     refreshHomeSelection();
-    nextSampleSync = millis() + kAwakeSyncSeconds * 1000;
+    const uint32_t completed = millis();
+    nextSampleSync = completed + kAwakeSyncSeconds * 1000;
+    scheduleHomeAssistantRetry(completed);
     lastActivity = millis();
     requestPaint();
     return;
@@ -560,6 +578,7 @@ void pollNetwork(uint32_t now) {
       closeHomeAssistantPair();
       view.page = Page::Home;
       view.homeControls = false;
+      homeAssistantRetryCount = 0;
       refreshHomeSelection();
       nextSampleSync = millis() + (data.sampleFeedOnline ? kAwakeSyncSeconds * 1000 : 0);
       return;
@@ -607,6 +626,7 @@ void pollNetwork(uint32_t now) {
 
   if (StickyNetwork::syncActive()) {
     if (StickyNetwork::pollSync(preferences, data, context)) {
+      scheduleHomeAssistantRetry(millis());
       if (view.page == Page::Home) view.focused = -1;
       refreshHomeSelection();
       requestPaint();
@@ -616,7 +636,10 @@ void pollNetwork(uint32_t now) {
   if (!useNetworkSamples() || static_cast<int32_t>(now - nextSampleSync) < 0) return;
   nextSampleSync = now + kAwakeSyncSeconds * 1000;
   if (now - lastBatteryPoll > 1000) readStickyBattery(now);
-  if (!StickyNetwork::startSync(data, context)) requestPaint();
+  if (!StickyNetwork::startSync(data, context)) {
+    scheduleHomeAssistantRetry(millis());
+    requestPaint();
+  }
 }
 
 void readStickyBattery(uint32_t now) {
@@ -1280,6 +1303,11 @@ void activate(TouchTarget pressed) {
       if (!StickyNetwork::configured()) haPairing.message = "Set up Wi-Fi first";
       view.modal = Modal::HomeAssistant;
       lastActivity = millis();
+      break;
+    case Action::RetryHomeAssistant:
+      if (!data.homeAssistant || data.sampleFeedOnline || StickyNetwork::syncActive()) return;
+      homeAssistantRetryCount = 0;
+      nextSampleSync = millis();
       break;
     case Action::HaDigit: {
       if (view.modal != Modal::HomeAssistant || haPairing.connecting || pressed.value > 9) return;
@@ -1966,7 +1994,8 @@ void stickySetup() {
   flushPendingPaint(fromStandby);
   wasStandbyEligible = autoStandbyOnBattery();
   lastActivity = inputReadyAt = lastLiveDemoUpdate = millis();
-  nextSampleSync = fromStandby ? millis() + kAwakeSyncSeconds * 1000 : 0;
+  const bool retryOnWake = !timerWake && data.homeAssistant && !data.sampleFeedOnline;
+  nextSampleSync = fromStandby && !retryOnWake ? millis() + kAwakeSyncSeconds * 1000 : 0;
   uint8_t resolution[4];
   if (detectedTouchAddress && readRegisters(Wire, detectedTouchAddress, 0x8048, true, resolution, sizeof(resolution))) {
     Serial1.printf("GT911 resolution %u x %u, panel %s\n", resolution[0] | (resolution[1] << 8),
