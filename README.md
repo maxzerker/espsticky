@@ -21,6 +21,12 @@ Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assis
 
 In Fast mode on battery, each scheduled wake fetches one snapshot. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
 
+## Home rooms and tiles
+
+In Home Assistant, open **ESPSticky → Configure → Home rooms and tiles**. Add the areas you want to see and select the sensors and controls for each. The display supports up to eight rooms and 48 tiles total. Each room can include sensors, binary sensors, switches, lights, toggle helpers, and buttons. Selected controls are available on every paired Sticky.
+
+On the Sticky's **Home** screen, tap the room name to switch rooms, then choose **Sensors** or **Controls**. Swipe up to expand Home Assistant to six tiles per page, or down to bring back the Solar card. Swipe horizontally across the tiles or tap a dot to change pages. Tap an available control, review the action and entity name, and confirm. Switches use an explicit on or off command. Buttons send one press per confirmation. A Sticky with no connection keeps displaying its last readings and disables live control tiles.
+
 ## Repository layout
 
 - [`custom_components/espsticky/`](custom_components/espsticky) contains the Home Assistant integration.

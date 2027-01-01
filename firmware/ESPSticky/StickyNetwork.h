@@ -21,6 +21,8 @@ void copySavedPassword(const char *ssid, char (&password)[65]);
 SetupResult pollSetup(Preferences &preferences, DashboardData &data, FetchContext context);
 bool startHomeAssistantPair();
 PairResult pollHomeAssistantPair(Preferences &preferences, DashboardData &data, const char *code);
+bool startHomeControl();
+HomeActionResult pollHomeControl(DashboardData &data, uint64_t id, HomeVerb verb);
 void stop();
 
 bool startSync(DashboardData &data, FetchContext context);

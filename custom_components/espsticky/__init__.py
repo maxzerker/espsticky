@@ -1,6 +1,7 @@
-"""Local, read-only Home Assistant bridge for ESPSticky."""
+"""Local Home Assistant dashboard bridge for ESPSticky."""
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import re
@@ -11,20 +12,23 @@ from aiohttp import web
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry
 from homeassistant.helpers.storage import Store
 
+from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
 from .snapshot import encode_snapshot, snapshot
 
 DOMAIN = "espsticky"
 PAIR_HOOK = "espsticky_pair_v1"
 SNAPSHOT_HOOK = "espsticky_snapshot_v1"
+CONTROL_HOOK = "espsticky_control_v1"
 DISCOVERY_PORT = 8767
 DISCOVERY_QUERY = b"ESPSTICKY HA?"
 PAIR_SECONDS = 180
 PAIR_REQUEST = re.compile(rb"([0-9]{6}) ([0-9a-f]{12}) ([0-9a-f]{32})")
 SNAPSHOT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+CONTROL_REQUEST = re.compile(rb"([0-9a-f]{16}) (on|off|press) ([0-9a-f]{16})")
 NO_CACHE = {"Cache-Control": "no-store"}
 
 
@@ -50,6 +54,8 @@ class Bridge:
         self.lock = asyncio.Lock()
         self.pairing: Pairing | None = None
         self.discovery = None
+        self.recent_commands = {}
+        self.controlling = set()
 
     async def start_pairing(self):
         async with self.lock:
@@ -92,25 +98,80 @@ class Bridge:
                 return web.Response(status=409, headers=NO_CACHE)
             return web.Response(text=pairing.token, headers=NO_CACHE)
 
-    async def readings(self, hass, _webhook_id, request):
+    def authorized_device(self, request):
         device = request.headers.get("X-Sticky-Device", "")
         stored = self.devices.get(device)
         token = request.headers.get("X-Sticky-Token", "")
         if not stored or not SNAPSHOT_TOKEN.fullmatch(token):
-            return web.Response(status=401, headers=NO_CACHE)
+            return None
         token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
-        if not secrets.compare_digest(stored, token_hash):
+        return device if secrets.compare_digest(stored, token_hash) else None
+
+    async def readings(self, hass, _webhook_id, request):
+        if self.authorized_device(request) is None:
             return web.Response(status=401, headers=NO_CACHE)
         values = snapshot(hass.states, current_mapping(self.entry))
         if request.headers.get("Accept") == "text/plain":
-            return web.Response(text=encode_snapshot(values), headers=NO_CACHE)
+            body = encode_snapshot(values)
+            if request.headers.get("X-Sticky-Rooms") == "1":
+                body += encode_rooms(hass, configured_rooms(self.entry))
+            return web.Response(text=body, headers=NO_CACHE)
         return web.json_response(values, headers=NO_CACHE)
+
+    async def control(self, hass, _webhook_id, request):
+        device = self.authorized_device(request)
+        if device is None:
+            return web.Response(status=401, headers=NO_CACHE)
+        length = request.content_length
+        if length not in (36, 37, 39):
+            return web.Response(status=400, headers=NO_CACHE)
+        try:
+            async with asyncio.timeout(2):
+                body = await request.content.readexactly(length)
+        except (asyncio.IncompleteReadError, TimeoutError):
+            return web.Response(status=400, headers=NO_CACHE)
+        match = CONTROL_REQUEST.fullmatch(body)
+        if not match:
+            return web.Response(status=400, headers=NO_CACHE)
+        if self.authorized_device(request) != device:
+            return web.Response(status=401, headers=NO_CACHE)
+
+        identifier, command, nonce = (part.decode("ascii") for part in match.groups())
+        entity_id = find_control(hass, configured_rooms(self.entry), identifier)
+        if entity_id is None:
+            return web.Response(status=404, headers=NO_CACHE)
+        domain = entity_id.partition(".")[0]
+        state = hass.states.get(entity_id)
+        if command == "press" and domain in BUTTON_DOMAINS:
+            service = "press"
+            available = state is not None and state.state != "unavailable"
+        elif command in ("on", "off") and domain in SWITCH_DOMAINS:
+            service = f"turn_{command}"
+            available = state is not None and state.state in ("on", "off")
+        else:
+            return web.Response(status=400, headers=NO_CACHE)
+        if not available or not hass.services.has_service(domain, service):
+            return web.Response(status=409, headers=NO_CACHE)
+        recent = self.recent_commands.setdefault(device, deque(maxlen=16))
+        if nonce in recent or device in self.controlling:
+            return web.Response(status=409, headers=NO_CACHE)
+        recent.append(nonce)
+        self.controlling.add(device)
+        try:
+            if command == "press" or state.state != command:
+                await hass.services.async_call(domain, service, {"entity_id": entity_id}, blocking=True)
+        except HomeAssistantError:
+            return web.Response(status=502, headers=NO_CACHE)
+        finally:
+            self.controlling.discard(device)
+        return web.Response(status=204, headers=NO_CACHE)
 
     async def revoke(self, hass, device_id):
         async with self.lock:
             devices = {key: value for key, value in self.devices.items() if key != device_id}
             await self.store.async_save(devices)
             self.devices = devices
+            self.recent_commands.pop(device_id, None)
             if self.pairing and self.pairing.device_id == device_id:
                 self.pairing = None
             registry = device_registry.async_get(hass)
@@ -153,12 +214,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                            local_only=True, allowed_methods=("POST",))
     webhook.async_register(hass, DOMAIN, "ESPSticky read-only snapshot", SNAPSHOT_HOOK, bridge.readings,
                            local_only=True, allowed_methods=("GET",))
+    webhook.async_register(hass, DOMAIN, "ESPSticky room controls", CONTROL_HOOK, bridge.control,
+                           local_only=True, allowed_methods=("POST",))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     webhook.async_unregister(hass, PAIR_HOOK)
     webhook.async_unregister(hass, SNAPSHOT_HOOK)
+    webhook.async_unregister(hass, CONTROL_HOOK)
     bridge = entry.runtime_data
     if bridge.discovery is not None:
         bridge.discovery.close()

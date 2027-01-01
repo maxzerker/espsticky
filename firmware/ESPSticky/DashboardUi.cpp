@@ -146,6 +146,23 @@ void DashboardUi::compactBold(const char *value, int x, int y, uint8_t align, ui
   display_.setFreeFont();
 }
 
+void DashboardUi::fittedBold(const char *value, Box box, bool large, uint16_t ink, bool centered) {
+  char label[48];
+  snprintf(label, sizeof(label), "%s", value);
+  display_.setTextSize(1);
+  display_.setFreeFont(large ? &FreeSansBold18pt7b : &FreeSansBold12pt7b);
+  if (display_.textWidth(label, 1) > box.w) display_.setFreeFont(&FreeSansBold9pt7b);
+  if (display_.textWidth(label, 1) > box.w) {
+    for (int length = std::min<int>(strlen(label) - 1, sizeof(label) - 4); length >= 0; --length) {
+      strcpy(label + length, "...");
+      if (display_.textWidth(label, 1) <= box.w) break;
+    }
+  }
+  text(label, box.x + (centered ? box.w / 2 : 0), box.y + box.h / 2, 1,
+       centered ? MC_DATUM : ML_DATUM, ink);
+  display_.setFreeFont();
+}
+
 void DashboardUi::button(Box box, const char *label, bool selected, Action action,
                          uint8_t value, bool enabled, Box tapArea) {
   if (selected) display_.fillRoundRect(box.x, box.y, box.w, box.h, 5, TFT_BLACK);
@@ -239,36 +256,6 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, 
   char rate[18];
   formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
   bold(rate, cx, gauge.bottom() + 67, MC_DATUM, ink);
-}
-
-void DashboardUi::homeIcon(int index, int x, int y) {
-  switch (index) {
-    case 0:
-      display_.drawRoundRect(x + 10, y, 7, 20, 3, TFT_BLACK);
-      display_.fillCircle(x + 13, y + 21, 6, TFT_BLACK);
-      display_.drawFastVLine(x + 13, y + 7, 14, TFT_BLACK);
-      display_.drawFastHLine(x + 19, y + 5, 5, TFT_BLACK);
-      display_.drawFastHLine(x + 19, y + 11, 5, TFT_BLACK);
-      break;
-    case 1:
-      display_.drawRect(x + 4, y, 18, 26, TFT_BLACK);
-      display_.drawRect(x + 6, y + 2, 14, 24, TFT_BLACK);
-      display_.fillCircle(x + 16, y + 14, 2, TFT_BLACK);
-      display_.drawFastHLine(x + 1, y + 26, 24, TFT_BLACK);
-      break;
-    case 2:
-      display_.drawCircle(x + 13, y + 10, 8, TFT_BLACK);
-      display_.drawCircle(x + 13, y + 10, 7, TFT_BLACK);
-      display_.fillRoundRect(x + 9, y + 19, 9, 5, 2, TFT_BLACK);
-      display_.drawFastHLine(x + 11, y + 26, 5, TFT_BLACK);
-      break;
-    case 3:
-      display_.fillRoundRect(x + 5, y + 6, 16, 13, 4, TFT_BLACK);
-      display_.fillRect(x + 8, y + 1, 3, 7, TFT_BLACK);
-      display_.fillRect(x + 15, y + 1, 3, 7, TFT_BLACK);
-      display_.fillRect(x + 12, y + 18, 3, 9, TFT_BLACK);
-      break;
-  }
 }
 
 void DashboardUi::header(const DashboardData &data, bool sleeping) {
@@ -388,7 +375,11 @@ void DashboardUi::weatherIcon(Weather weather, int x, int y, uint16_t ink, uint1
   }
 }
 
-void DashboardUi::home(const DashboardData &data, bool liveDemo) {
+void DashboardUi::home(const DashboardData &data, const ViewState &view) {
+  if (view.homeExpanded) {
+    homeRoomTiles(body_, data, view);
+    return;
+  }
   const int solarWidth = portrait_ ? body_.w : body_.w * 55 / 100;
   const int solarHeight = portrait_ ? 332 : body_.h;
   const Box solarBox{body_.x, body_.y, solarWidth, solarHeight};
@@ -458,37 +449,141 @@ void DashboardUi::home(const DashboardData &data, bool liveDemo) {
     bold(row == 0 ? energy : watts, right, y + rowHeight / 2, MR_DATUM, ink);
   }
 
-  bold("Home Assistant", house.x, house.y + 7, TL_DATUM, TFT_BLACK, true);
-  compactBold(data.homeAssistant ? (data.sampleFeedOnline ? "Live" : "Offline") : liveDemo ? "Demo" : "Sample",
-              house.right(), house.y + 25, MR_DATUM);
-  const char *sampleLabels[] = {"Living room", "Front door", "Hall light", "EV charger"};
-  const char *liveLabels[] = {"Grid import", "Grid export", "Backup load", "EV charger"};
-  char charger[18];
-  if (data.chargerWatts()) formatWatts(charger, sizeof(charger), data.chargerWatts());
-  else snprintf(charger, sizeof(charger), "%s", data.evCharging ? "PV idle" : "Stopped");
-  const char *values[] = {"22.8 C", "Closed", "On", charger};
-  char liveValues[4][18];
-  if (data.homeAssistant) {
-    const int readings[] = {data.haImport, data.haExport, data.backupWatts, data.haEvPower};
-    for (int i = 0; i < 4; ++i) {
-      formatWatts(liveValues[i], sizeof(liveValues[i]), readings[i]);
-      values[i] = liveValues[i];
+  homeRoomTiles(house, data, view);
+}
+
+void DashboardUi::homeRoomTiles(Box house, const DashboardData &data, const ViewState &view) {
+  bold("Home Assistant", house.x, house.y + 4, TL_DATUM, TFT_BLACK, true);
+  compactBold(data.homeAssistant ? (data.sampleFeedOnline ? "Live" : "Offline") : "Sample",
+              house.right(), house.y + 21, MR_DATUM);
+  const auto &tiles = data.homeTiles;
+  const auto *room = tiles.room(view.homeRoom);
+  homeTilesBox_ = {};
+  if (!room) {
+    display_.fillRect(house.x, house.y + 42, house.w, 2, TFT_BLACK);
+    const char *message = !data.sampleFeedOnline ? "Waiting for Home Assistant" : data.haRoomSupport ?
+                          "Choose rooms in Home Assistant" : "Update the ESPSticky integration";
+    fittedBold(message, {house.x, house.y + 55, house.w, 36});
+    if (data.sampleFeedOnline && data.haRoomSupport) {
+      fittedBold("ESPSticky > Configure > Home rooms and tiles", {house.x, house.y + 91, house.w, 28});
+    }
+    return;
+  }
+
+  const int filterWidth = view.homeExpanded && !portrait_ ? 138 : 88;
+  constexpr int filterGap = 6;
+  const Box roomButton{house.x, house.y + 43, house.w - 2 * (filterWidth + filterGap), 43};
+  display_.drawRoundRect(roomButton.x, roomButton.y, roomButton.w, roomButton.h, 6, TFT_BLACK);
+  fittedBold(room->label, {roomButton.x + 10, roomButton.y, roomButton.w - 33, roomButton.h});
+  const int arrowX = roomButton.right() - 14;
+  const int arrowY = roomButton.y + roomButton.h / 2;
+  display_.drawLine(arrowX - 4, arrowY - 2, arrowX, arrowY + 2, TFT_BLACK);
+  display_.drawLine(arrowX, arrowY + 2, arrowX + 4, arrowY - 2, TFT_BLACK);
+  add(roomButton, Action::HomeRooms);
+  button({roomButton.right() + filterGap, roomButton.y, filterWidth, roomButton.h}, "Sensors", !view.homeControls, Action::HomeFilter, 0);
+  button({house.right() - filterWidth, roomButton.y, filterWidth, roomButton.h}, "Controls", view.homeControls, Action::HomeFilter, 1);
+
+  uint8_t indices[kHomeTileLimit];
+  const int count = tiles.visible(*room, view.homeControls, indices);
+  const int pageSize = homeTilesPerPage(view.homeExpanded);
+  const int pages = homePageCount(count, view.homeExpanded);
+  const int page = pages > 0 ? std::min<int>(view.homePage, pages - 1) : 0;
+  const int top = roomButton.bottom() + 10;
+  const Box grid{house.x, top, house.w, house.bottom() - top - (pages > 1 ? 36 : 0)};
+  homeTilesBox_ = grid;
+  if (!count) {
+    bold(view.homeControls ? "No controls in this room" : "No sensors in this room",
+         house.x + house.w / 2, grid.y + grid.h / 2, MC_DATUM);
+    return;
+  }
+
+  constexpr int gap = 8;
+  const int columns = view.homeExpanded && !portrait_ ? 3 : 2;
+  const int rows = pageSize / columns;
+  const int tileHeight = (grid.h - (rows - 1) * gap) / rows;
+  const int first = page * pageSize;
+  for (int slot = 0; slot < pageSize && first + slot < count; ++slot) {
+    const uint8_t index = indices[first + slot];
+    const auto &item = tiles.tiles[index];
+    const Box row{grid.x, grid.y + slot / columns * (tileHeight + gap), grid.w, tileHeight};
+    const Box tile = column(row, slot % columns, columns, gap);
+    const bool enabled = item.verb() != HomeVerb::None && (!data.homeAssistant || data.sampleFeedOnline);
+    display_.drawRoundRect(tile.x, tile.y, tile.w, tile.h, 8, TFT_BLACK);
+    fittedBold(item.label, {tile.x + 11, tile.y + 9, tile.w - 22, 27});
+    fittedBold(item.value, {tile.x + 11, tile.y + 40, tile.w - (enabled ? 37 : 22), tile.h - 47}, true);
+    if (enabled) {
+      const int x = tile.right() - 14;
+      const int y = tile.y + (tile.h + 33) / 2;
+      display_.drawLine(x - 4, y - 5, x + 1, y, TFT_BLACK);
+      display_.drawLine(x + 1, y, x - 4, y + 5, TFT_BLACK);
+      add(tile, Action::HomeControl, index);
     }
   }
-  const int top = house.y + 48;
-  const int tileHeight = (house.bottom() - top) / 2;
-  display_.fillRect(house.x, top, house.w, 2, TFT_BLACK);
-  display_.drawFastHLine(house.x, top + tileHeight, house.w, TFT_BLACK);
-  display_.drawFastVLine(house.x + house.w / 2, top, tileHeight * 2, TFT_BLACK);
-  for (int index = 0; index < 4; ++index) {
-    const Box tile = column({house.x, top + index / 2 * tileHeight, house.w, tileHeight}, index % 2, 2, 0);
-    if (!data.homeAssistant || index == 3) homeIcon(index, tile.x + 12, tile.y + 11);
-    text(data.homeAssistant ? liveLabels[index] : sampleLabels[index], tile.x + 12, tile.y + 44, 4);
-    display_.setFreeFont(&FreeSansBold18pt7b);
-    display_.setTextSize(1);
-    const bool fits = display_.textWidth(values[index], 1) <= tile.w - 24;
-    display_.setFreeFont();
-    bold(values[index], tile.x + 12, tile.y + tile.h * 3 / 4, ML_DATUM, TFT_BLACK, fits);
+
+  if (pages < 2) return;
+  const int dotSlot = std::min(42, house.w / pages);
+  const int left = house.x + (house.w - pages * dotSlot) / 2;
+  for (int i = 0; i < pages; ++i) {
+    const Box dot{left + i * dotSlot, grid.bottom(), dotSlot, 36};
+    const int x = dot.x + dot.w / 2;
+    const int y = dot.y + dot.h / 2;
+    if (i == page) display_.fillCircle(x, y, 5, TFT_BLACK);
+    else display_.drawCircle(x, y, 5, TFT_BLACK);
+    add(dot, Action::HomePage, i);
+  }
+}
+
+void DashboardUi::homeRoomPicker(const HomeTiles &tiles, uint64_t selected) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int w = std::min(412, width_ - 32);
+  const int rows = (tiles.roomCount + 1) / 2;
+  const int h = 102 + rows * 49;
+  const Box dialog{(width_ - w) / 2, (height_ - h) / 2, w, h};
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 10, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 10, TFT_BLACK);
+  const Box inner = inset(dialog, 14);
+  bold("Choose room", inner.x, inner.y + 3, TL_DATUM, TFT_BLACK, true);
+  const auto *current = tiles.room(selected);
+  for (int i = 0; i < tiles.roomCount; ++i) {
+    const auto &room = tiles.rooms[i];
+    const Box tile = column({inner.x, inner.y + 43 + i / 2 * 49, inner.w, 43}, i % 2, 2, 7);
+    const bool active = current && room.id == current->id;
+    if (active) display_.fillRoundRect(tile.x, tile.y, tile.w, tile.h, 6, TFT_BLACK);
+    else display_.drawRoundRect(tile.x, tile.y, tile.w, tile.h, 6, TFT_BLACK);
+    fittedBold(room.label, {tile.x + 8, tile.y, tile.w - 16, tile.h}, false, active ? white() : TFT_BLACK, true);
+    add(tile, Action::HomeRoom, i);
+  }
+  button({inner.right() - 106, inner.bottom() - 39, 106, 39}, "Cancel", false, Action::Close);
+}
+
+void DashboardUi::homeConfirmation(const DashboardData &data, const ViewState &view) {
+  count_ = 0;
+  const int w = std::min(390, width_ - 32);
+  const Box dialog{(width_ - w) / 2, (height_ - 155) / 2, w, 155};
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 10, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 10, TFT_BLACK);
+  const Box inner = inset(dialog, 14);
+  const auto *tile = data.homeTiles.control(view.homeControl);
+  fittedBold(tile ? tile->label : "Home control", {inner.x, inner.y, inner.w, 39}, true);
+  const char *verb = view.homeVerb == HomeVerb::TurnOn ? "Turn on" : view.homeVerb == HomeVerb::TurnOff ? "Turn off" : "Press button";
+  const Box actions{inner.x, inner.bottom() - 44, inner.w, 44};
+  if (view.homeActionResult == HomeActionResult::Confirm) {
+    compactBold("Confirm this action", inner.x, inner.y + 58, ML_DATUM);
+    button(column(actions, 0, 2, 8), "Cancel", false, Action::Close);
+    button(column(actions, 1, 2, 8), verb, true, Action::ConfirmHomeControl);
+    return;
+  }
+  const char *status = "Sending to Home Assistant...";
+  switch (view.homeActionResult) {
+    case HomeActionResult::Offline: status = "Offline. Action was not sent."; break;
+    case HomeActionResult::Rejected: status = "Action denied or unavailable."; break;
+    case HomeActionResult::NoReply: status = "No confirmation. Check Home Assistant."; break;
+    default: break;
+  }
+  fittedBold(status, {inner.x, inner.y + 41, inner.w, 32});
+  if (view.homeActionResult != HomeActionResult::Sending) {
+    button({inner.right() - 105, actions.y, 105, actions.h}, "Close", true, Action::Close);
   }
 }
 
@@ -1052,7 +1147,7 @@ void DashboardUi::paint(const DashboardData &data, const Settings &settings, con
     header(data, view.sleeping);
     navigation(view.page);
     switch (view.page) {
-      case Page::Home: home(data, view.liveDemo); break;
+      case Page::Home: home(data, view); break;
       case Page::Solar: solar(data, view); break;
       case Page::Ev: ev(data); break;
       case Page::Settings: settingsPage(data, settings, view); break;
@@ -1062,6 +1157,8 @@ void DashboardUi::paint(const DashboardData &data, const Settings &settings, con
     if (view.modal == Modal::StandbyPeriod) standbyPeriodPicker(settings.standbySeconds);
     if (view.modal == Modal::StandbyWake) standbyWakePicker(settings.standbyWake);
     if (view.modal == Modal::HomeAssistant) homeAssistantPairing(pairing);
+    if (view.modal == Modal::HomeRooms) homeRoomPicker(data.homeTiles, view.homeRoom);
+    if (view.modal == Modal::HomeAction) homeConfirmation(data, view);
     if (view.modal == Modal::ConfirmStartCharge || view.modal == Modal::ConfirmStopCharge) {
       chargeConfirmation(data, view.modal == Modal::ConfirmStartCharge);
     }

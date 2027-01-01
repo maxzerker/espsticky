@@ -5,9 +5,10 @@ from time import monotonic
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import area_registry, selector
 
 from . import DOMAIN, current_mapping
+from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
 from .snapshot import ENTITY_DOMAINS, snapshot
 
 
@@ -61,15 +62,84 @@ class OptionsFlow(config_entries.OptionsFlow):
     _pairing = None
 
     async def async_step_init(self, user_input=None):
-        menu = ["mapping", "preview", "pair"]
+        menu = ["rooms", "mapping", "preview", "pair"]
         if self.config_entry.runtime_data.devices:
             menu.append("revoke")
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_mapping(self, user_input=None):
         if user_input is not None:
-            return self.async_create_entry(data={"mapping": user_input})
+            return self.async_create_entry(data={**self.config_entry.options, "mapping": user_input})
         return self.async_show_form(step_id="mapping", data_schema=mapping_schema(current_mapping(self.config_entry)))
+
+    async def async_step_rooms(self, user_input=None):
+        rooms = configured_rooms(self.config_entry)
+        menu = ["add_room"] if len(rooms) < MAX_ROOMS else []
+        if rooms:
+            menu.extend(("edit_room", "remove_room"))
+        return self.async_show_menu(step_id="rooms", menu_options=menu)
+
+    def _area_name(self, area_id):
+        area = area_registry.async_get(self.hass).async_get_area(area_id)
+        return area.name if area is not None else area_id
+
+    async def async_step_add_room(self, user_input=None):
+        rooms = configured_rooms(self.config_entry)
+        errors = {}
+        if user_input is not None:
+            area_id = user_input["area"]
+            if area_id in rooms or len(rooms) >= MAX_ROOMS:
+                errors["area"] = "room_already_added" if area_id in rooms else "room_limit"
+            elif area_registry.async_get(self.hass).async_get_area(area_id) is None:
+                errors["area"] = "unknown_area"
+            else:
+                self._room = area_id
+                return await self.async_step_room_entities()
+        return self.async_show_form(step_id="add_room", errors=errors, data_schema=vol.Schema({
+            vol.Required("area"): selector.AreaSelector(),
+        }))
+
+    def _room_picker(self):
+        return vol.Schema({vol.Required("area"): vol.In({
+            area_id: self._area_name(area_id) for area_id in configured_rooms(self.config_entry)
+        })})
+
+    async def async_step_edit_room(self, user_input=None):
+        if user_input is not None:
+            self._room = user_input["area"]
+            return await self.async_step_room_entities()
+        return self.async_show_form(step_id="edit_room", data_schema=self._room_picker())
+
+    async def async_step_remove_room(self, user_input=None):
+        if user_input is not None:
+            rooms = dict(configured_rooms(self.config_entry))
+            rooms.pop(user_input["area"], None)
+            return self.async_create_entry(data={**self.config_entry.options, "rooms": rooms})
+        return self.async_show_form(step_id="remove_room", data_schema=self._room_picker())
+
+    async def async_step_room_entities(self, user_input=None):
+        rooms = dict(configured_rooms(self.config_entry))
+        current = rooms.get(self._room, {})
+        errors = {}
+        if user_input is not None:
+            room = {key: list(dict.fromkeys(user_input.get(key, []))) for key in ("sensors", "controls")}
+            for key, domains in (("sensors", SENSOR_DOMAINS), ("controls", CONTROL_DOMAINS)):
+                if any(entity.partition(".")[0] not in domains for entity in room[key]):
+                    errors[key] = "invalid_entity_type"
+            rooms[self._room] = room
+            count = sum(len(items) for room in rooms.values() for items in room.values())
+            if len(rooms) > MAX_ROOMS or count > MAX_TILES:
+                errors["base"] = "tile_limit"
+            if not errors:
+                return self.async_create_entry(data={**self.config_entry.options, "rooms": rooms})
+            current = room
+        fields = {
+            vol.Optional(key, description={"suggested_value": current.get(key, [])}):
+                selector.EntitySelector(selector.EntitySelectorConfig(domain=list(domains), multiple=True))
+            for key, domains in (("sensors", SENSOR_DOMAINS), ("controls", CONTROL_DOMAINS))
+        }
+        return self.async_show_form(step_id="room_entities", errors=errors, data_schema=vol.Schema(fields),
+                                    description_placeholders={"room": self._area_name(self._room)})
 
     async def async_step_preview(self, user_input=None):
         if user_input is not None:

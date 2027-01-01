@@ -26,7 +26,8 @@ enum class Action : uint8_t {
   EditCurrent, PickCurrent, ApplyCurrent, Rotation, BatterySaver, Weather, SampleLoad, Sleep, DisplayMode,
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
   WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake,
-  HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel
+  HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel, HomeRooms, HomeRoom, HomeFilter,
+  HomePage, HomeControl, ConfirmHomeControl
 };
 
 struct TouchTarget {
@@ -45,7 +46,8 @@ class DashboardUi {
   TouchTarget hit(int x, int y) const;
   TouchTarget target(int index) const;
   int moveFocus(int index, int step) const;
-  bool settingsSwipeArea(int x, int y) const { return body_.contains(x, y); }
+  bool contentSwipeArea(int x, int y) const { return body_.contains(x, y); }
+  bool homeSwipeArea(int x, int y) const { return homeTilesBox_.contains(x, y); }
 
  private:
   Seeed_GFX &display_;
@@ -58,6 +60,7 @@ class DashboardUi {
   int height_ = 480;
   Box body_{};
   Box weatherButton_{};
+  Box homeTilesBox_{};
 
   uint16_t gray(uint8_t level, uint16_t monochrome) const;
   uint16_t white() const;
@@ -67,6 +70,8 @@ class DashboardUi {
             uint8_t align = TL_DATUM, uint16_t color = TFT_BLACK, uint8_t scale = 1);
   void bold(const char *value, int x, int y, uint8_t align, uint16_t color = TFT_BLACK, bool large = false);
   void compactBold(const char *value, int x, int y, uint8_t align, uint16_t color = TFT_BLACK);
+  void fittedBold(const char *value, Box box, bool large = false, uint16_t ink = TFT_BLACK,
+                  bool centered = false);
   void button(Box box, const char *label, bool selected, Action action,
               uint8_t value = 0, bool enabled = true, Box tapArea = {});
   void number(const char *value, const char *unit, int x, int y, uint16_t color, uint8_t font = 6);
@@ -74,10 +79,12 @@ class DashboardUi {
   void percentage(int value, int x, int y, uint8_t font, uint8_t align, uint16_t ink);
   void batteryIcon(int soc, int x, int y, int width, uint16_t ink, uint16_t paper);
   void homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper);
-  void homeIcon(int index, int x, int y);
   void header(const DashboardData &data, bool sleeping);
   void navigation(Page page);
-  void home(const DashboardData &data, bool liveDemo);
+  void home(const DashboardData &data, const ViewState &view);
+  void homeRoomTiles(Box house, const DashboardData &data, const ViewState &view);
+  void homeRoomPicker(const HomeTiles &tiles, uint64_t selected);
+  void homeConfirmation(const DashboardData &data, const ViewState &view);
   void solar(const DashboardData &data, const ViewState &view);
   void flow(Box box, const DashboardData &data);
   void today(Box box, const DashboardData &data, History history);

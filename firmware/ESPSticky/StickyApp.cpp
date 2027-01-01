@@ -7,12 +7,14 @@
 #include <esp_sleep.h>
 #include <panel/Panel_EPaper.h>
 #include <runtime/ProductCatalog.h>
+#include <algorithm>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
 
 #include "DashboardUi.h"
 #include "StickyNetwork.h"
+#include "StickySnapshot.h"
 
 namespace {
 constexpr int kOk = 4;
@@ -67,7 +69,7 @@ constexpr uint32_t kButtonDebounceMs = 35;
 constexpr uint32_t kSleepChordMs = 2000;
 constexpr uint32_t kTouchPollMs = 16;
 constexpr int kTapSlopPixels = 24;
-constexpr int kSettingsSwipePixels = 64;
+constexpr int kPageSwipePixels = 64;
 constexpr uint32_t kImuPollMs = 150;
 constexpr uint32_t kBatteryPollMs = 60000;
 constexpr uint32_t kClimatePollMs = 60000;
@@ -133,6 +135,10 @@ struct RetainedDemo {
   bool pvSurplus;
   bool homeLoad;
   bool backupLoad;
+  uint64_t homeRoom;
+  uint8_t homePage;
+  bool homeControls;
+  bool homeExpanded;
 };
 RTC_DATA_ATTR RetainedDemo retainedDemo{};
 RTC_DATA_ATTR bool rearmWakeOnRelease = false;
@@ -172,7 +178,7 @@ struct TouchState {
   bool down = false;
   bool canceled = false;
   bool moved = false;
-  bool settingsSwipe = false;
+  bool pageSwipe = false;
   uint32_t lastFrame = 0;
 };
 TouchState gesture;
@@ -187,6 +193,7 @@ int lastAcceleration[3] = {};
 bool sensorBusReady = false;
 bool repaintPending = false;
 bool fullRefreshPending = false;
+bool homeConfirmationVisible = false;
 bool sleepRequested = false;
 bool buzzerActive = false;
 uint32_t buzzerIdleAt = 0;
@@ -506,8 +513,32 @@ void closeHomeAssistantPair() {
   requestPaint();
 }
 
+void refreshHomeSelection() {
+  const auto *room = data.homeTiles.room(view.homeRoom);
+  if (!room && data.homeAssistant && !data.sampleFeedOnline) return;
+  if (!room || room->id != view.homeRoom) {
+    view.homeRoom = room ? room->id : 0;
+    view.homePage = 0;
+  } else {
+    uint8_t indices[kHomeTileLimit];
+    const int pages = homePageCount(data.homeTiles.visible(*room, view.homeControls, indices), view.homeExpanded);
+    view.homePage = std::min<int>(view.homePage, std::max(0, pages - 1));
+  }
+}
+
 void pollNetwork(uint32_t now) {
   const StickyNetwork::FetchContext context{digitalRead(kExternalPower) == LOW, false};
+  if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) {
+    const auto result = StickyNetwork::pollHomeControl(data, view.homeControl, view.homeVerb);
+    if (result == HomeActionResult::Sending) return;
+    view.homeActionResult = result;
+    if (result == HomeActionResult::Sent) view.modal = Modal::None;
+    refreshHomeSelection();
+    nextSampleSync = millis() + kAwakeSyncSeconds * 1000;
+    lastActivity = millis();
+    requestPaint();
+    return;
+  }
   if (view.modal == Modal::HomeAssistant) {
     if (now - lastActivity >= 3 * 60 * 1000UL) {
       closeHomeAssistantPair();
@@ -519,6 +550,8 @@ void pollNetwork(uint32_t now) {
     if (result == StickyNetwork::PairResult::Paired) {
       closeHomeAssistantPair();
       view.page = Page::Home;
+      view.homeControls = false;
+      refreshHomeSelection();
       nextSampleSync = millis() + (data.sampleFeedOnline ? kAwakeSyncSeconds * 1000 : 0);
       return;
     }
@@ -564,7 +597,11 @@ void pollNetwork(uint32_t now) {
   }
 
   if (StickyNetwork::syncActive()) {
-    if (StickyNetwork::pollSync(preferences, data, context)) requestPaint();
+    if (StickyNetwork::pollSync(preferences, data, context)) {
+      if (view.page == Page::Home) view.focused = -1;
+      refreshHomeSelection();
+      requestPaint();
+    }
     return;
   }
   if (!useNetworkSamples() || static_cast<int32_t>(now - nextSampleSync) < 0) return;
@@ -1005,6 +1042,64 @@ bool selectSettingsPage(SettingsPage page) {
   return true;
 }
 
+bool selectHomePage(int page) {
+  const auto *room = data.homeTiles.room(view.homeRoom);
+  if (view.page != Page::Home || view.modal != Modal::None || !room || page < 0 || page == view.homePage) return false;
+  uint8_t indices[kHomeTileLimit];
+  if (page >= homePageCount(data.homeTiles.visible(*room, view.homeControls, indices), view.homeExpanded)) return false;
+  view.homePage = page;
+  view.focused = -1;
+  requestPaint();
+  return true;
+}
+
+bool setHomeExpanded(bool expanded) {
+  if (view.page != Page::Home || view.modal != Modal::None || view.homeExpanded == expanded) return false;
+  const int first = view.homePage * homeTilesPerPage(view.homeExpanded);
+  view.homeExpanded = expanded;
+  view.homePage = first / homeTilesPerPage(expanded);
+  refreshHomeSelection();
+  view.focused = -1;
+  requestPaint();
+  Serial1.printf("Home layout: %s\n", expanded ? "Home Assistant full" : "Solar and Home Assistant");
+  return true;
+}
+
+bool chooseHomeControl(uint8_t index) {
+  const auto *room = data.homeTiles.room(view.homeRoom);
+  if (view.page != Page::Home || view.modal != Modal::None || !view.homeControls || !room ||
+      index < room->first || index >= room->first + room->count ||
+      (data.homeAssistant && !data.sampleFeedOnline)) return false;
+  const auto &tile = data.homeTiles.tiles[index];
+  const auto verb = tile.verb();
+  if (!tile.id || verb == HomeVerb::None) return false;
+  view.homeControl = tile.id;
+  view.homeVerb = verb;
+  view.homeActionResult = HomeActionResult::Confirm;
+  homeConfirmationVisible = false;
+  view.modal = Modal::HomeAction;
+  return true;
+}
+
+void confirmHomeControl() {
+  const auto *tile = data.homeTiles.control(view.homeControl);
+  if (!tile || tile->verb() != view.homeVerb) {
+    view.homeActionResult = HomeActionResult::Rejected;
+  } else if (data.homeAssistant) {
+    view.homeActionResult = data.sampleFeedOnline && StickyNetwork::startHomeControl()
+                                ? HomeActionResult::Sending : HomeActionResult::Offline;
+  } else {
+    if (view.homeVerb != HomeVerb::Press) {
+      for (auto &item : data.homeTiles.tiles) {
+        if (item.id != view.homeControl) continue;
+        strlcpy(item.value, view.homeVerb == HomeVerb::TurnOn ? "On" : "Off", sizeof(item.value));
+        break;
+      }
+    }
+    view.modal = Modal::None;
+  }
+}
+
 void activate(TouchTarget pressed) {
   if (pressed.action == Action::None) return;
   if (data.homeAssistant) {
@@ -1024,6 +1119,31 @@ void activate(TouchTarget pressed) {
     case Action::SettingsPage:
       selectSettingsPage(static_cast<SettingsPage>(pressed.value));
       return;
+    case Action::HomeRooms:
+      if (view.page != Page::Home || view.modal != Modal::None || !data.homeTiles.roomCount) return;
+      view.modal = Modal::HomeRooms;
+      break;
+    case Action::HomeRoom:
+      if (view.modal != Modal::HomeRooms || pressed.value >= data.homeTiles.roomCount) return;
+      if (data.homeTiles.rooms[pressed.value].id != view.homeRoom) view.homePage = 0;
+      view.homeRoom = data.homeTiles.rooms[pressed.value].id;
+      view.modal = Modal::None;
+      break;
+    case Action::HomeFilter:
+      if (view.page != Page::Home || view.modal != Modal::None || view.homeControls == (pressed.value != 0)) return;
+      view.homeControls = pressed.value != 0;
+      view.homePage = 0;
+      break;
+    case Action::HomePage:
+      selectHomePage(pressed.value);
+      return;
+    case Action::HomeControl:
+      if (!chooseHomeControl(pressed.value)) return;
+      break;
+    case Action::ConfirmHomeControl:
+      if (view.modal != Modal::HomeAction || view.homeActionResult != HomeActionResult::Confirm || !homeConfirmationVisible) return;
+      confirmHomeControl();
+      break;
     case Action::SolarView:
       view.solarView = static_cast<SolarView>(pressed.value);
       break;
@@ -1261,12 +1381,19 @@ void screenPoint(int rawX, int rawY, int &x, int &y) {
 void releaseTouch() {
   if (!gesture.down || gesture.canceled || !inputArmed || sleepRequested || sleepChord != SleepChord::Idle) return;
   if (gesture.moved) {
+    if (!gesture.pageSwipe) return;
     const int dx = gesture.lastX - gesture.x;
     const int dy = gesture.lastY - gesture.y;
-    if (gesture.settingsSwipe && abs(dx) >= kSettingsSwipePixels && abs(dx) >= 2 * abs(dy) &&
-        selectSettingsPage(dx < 0 ? SettingsPage::More : SettingsPage::Device) && settings.touchBeep) {
-      playBuzzer(kTouchBeep);
+    bool changed = false;
+    if (view.page == Page::Home && abs(dy) >= kPageSwipePixels && abs(dy) >= 2 * abs(dx)) {
+      changed = setHomeExpanded(dy < 0);
+    } else if (abs(dx) >= kPageSwipePixels && abs(dx) >= 2 * abs(dy)) {
+      if (view.page == Page::Settings) changed = selectSettingsPage(dx < 0 ? SettingsPage::More : SettingsPage::Device);
+      else if (view.page == Page::Home && ui.homeSwipeArea(gesture.x, gesture.y)) {
+        changed = selectHomePage(view.homePage + (dx < 0 ? 1 : -1));
+      }
     }
+    if (changed && settings.touchBeep) playBuzzer(kTouchBeep);
     return;
   }
 
@@ -1321,7 +1448,8 @@ void pollTouch(uint32_t now) {
     gesture.y = y;
     gesture.down = true;
     gesture.canceled = !inputArmed || sleepChord != SleepChord::Idle;
-    gesture.settingsSwipe = view.page == Page::Settings && view.modal == Modal::None && ui.settingsSwipeArea(x, y);
+    gesture.pageSwipe = view.modal == Modal::None && (view.page == Page::Settings || view.page == Page::Home) &&
+                        ui.contentSwipeArea(x, y);
     if (view.modal != Modal::WifiSetup && view.modal != Modal::HomeAssistant) {
       Serial1.printf("Touch %u deg: raw (%d, %d), screen (%d, %d), action %u\n",
                      90U * quarterTurns, rawX, rawY, x, y, static_cast<unsigned>(ui.hit(x, y).action));
@@ -1561,6 +1689,9 @@ void resumeAfterIgnoredGesture(bool touchReady) {
 bool flushPendingPaint(bool standbyRefresh = false) {
   if (!repaintPending) return true;
   const bool painted = paint(fullRefreshPending, standbyRefresh);
+  if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Confirm) {
+    homeConfirmationVisible = painted;
+  }
   repaintPending = false;
   fullRefreshPending = false;
   return painted;
@@ -1569,6 +1700,15 @@ bool flushPendingPaint(bool standbyRefresh = false) {
 void sleepAutomatically(bool afterTimerSync = false) {
   if (!autoStandbyOnBattery() || buttonHeld() || standbyButtonPressed || gesture.down || !previousMonoValid ||
       view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant || StickyNetwork::syncActive()) return;
+  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms) {
+    if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) return;
+    view.modal = Modal::None;
+    view.focused = -1;
+    if (!paint(false, true)) {
+      requestPaint(true);
+      return;
+    }
+  }
   const uint32_t syncSeconds = testStandbyOnUsb ? kTestSyncSeconds : settings.standbySeconds;
   const uint32_t sleepMs = syncSeconds * 1000 - (afterTimerSync ? min(millis(), (syncSeconds - 1) * 1000UL) : 0);
   const uint64_t sleepUs = static_cast<uint64_t>(sleepMs) * 1000;
@@ -1625,6 +1765,10 @@ void sleepNow() {
   sleepRequested = false;
   if (view.modal == Modal::WifiSetup) closeWifiSetup();
   if (view.modal == Modal::HomeAssistant) closeHomeAssistantPair();
+  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms) {
+    if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) StickyNetwork::stop();
+    view.modal = Modal::None;
+  }
   view.sleeping = true;
   view.focused = -1;
   if (settings.sleepChime) {
@@ -1646,7 +1790,8 @@ void sleepNow() {
     return;
   }
   retainedDemo = {static_cast<uint8_t>(view.page), view.settingsPage, data.evLimit, static_cast<uint8_t>(data.weather),
-                  data.evCharging, data.evPvSurplus, data.sampleHomeEnabled, data.sampleBackupEnabled};
+                  data.evCharging, data.evPvSurplus, data.sampleHomeEnabled, data.sampleBackupEnabled,
+                  view.homeRoom, view.homePage, view.homeControls, view.homeExpanded};
   standbySnapshot.valid = false;
   Serial1.println(rearmWakeOnRelease ? "Deep sleep with held buttons. Release to re-arm wake." :
                                       "Deep sleep. Press any side button to wake.");
@@ -1725,6 +1870,10 @@ void stickySetup() {
   } else if (buttonWake) {
     if (retainedDemo.page <= static_cast<uint8_t>(Page::Settings)) view.page = static_cast<Page>(retainedDemo.page);
     if (retainedDemo.settingsPage == SettingsPage::More) view.settingsPage = SettingsPage::More;
+    view.homeRoom = retainedDemo.homeRoom;
+    view.homePage = retainedDemo.homePage;
+    view.homeControls = retainedDemo.homeControls;
+    view.homeExpanded = retainedDemo.homeExpanded;
     if (!data.homeAssistant) {
       if (retainedDemo.weather < static_cast<uint8_t>(Weather::Count)) data.weather = static_cast<Weather>(retainedDemo.weather);
       for (uint8_t limit : kCurrentPresets) if (limit == retainedDemo.amps) data.evLimit = limit;
@@ -1736,6 +1885,8 @@ void stickySetup() {
       data.backupWatts = retainedDemo.backupLoad ? kSampleBackupWatts : 0;
     }
   }
+  if (!data.homeAssistant && !data.homeTiles.roomCount) loadSampleHomeRooms(data.homeTiles);
+  if (!fromStandby && !data.homeAssistant) refreshHomeSelection();
   if ((buttonWake || doubleTapWake) && settings.wakeChime) {
     Serial1.println("Playing wake chime");
     playBuzzer(kWakeChime);
@@ -1781,6 +1932,7 @@ void stickySetup() {
         StickyNetwork::stopSync();
       }
     } else advanceSampleReadings(now);
+    refreshHomeSelection();
   }
   requestPaint(!previousMonoValid);
   if (timerWake && !doubleTapWake && !standbyButtonPressed && !buttonHeld() && autoStandbyOnBattery()) {
@@ -1834,7 +1986,7 @@ void stickyLoop() {
   if (sleepChord == SleepChord::Idle && !gesture.down) pollNetwork(millis());
   if (view.liveDemo && !sleepRequested && sleepChord == SleepChord::Idle &&
       now - lastLiveDemoUpdate >= kLiveDemoIntervalMs) advanceSampleReadings(now);
-  if (sleepChord == SleepChord::Idle && !(gesture.down && gesture.settingsSwipe) &&
+  if (sleepChord == SleepChord::Idle && !(gesture.down && gesture.pageSwipe) &&
       (!nextKeyboardRedraw || (!gesture.down && static_cast<int32_t>(now - nextKeyboardRedraw) >= 0))) {
     nextKeyboardRedraw = 0;
     flushPendingPaint(view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant);

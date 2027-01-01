@@ -4,6 +4,79 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
+char *takeField(char *&cursor, char separator) {
+  char *end = strchr(cursor, separator);
+  if (!end) return nullptr;
+  *end = '\0';
+  char *field = cursor;
+  cursor = end + 1;
+  return field;
+}
+
+bool readCount(const char *text, int maximum, int &value) {
+  char *end = nullptr;
+  const long count = strtol(text, &end, 10);
+  if (end == text || *end || count < 0 || count > maximum) return false;
+  value = count;
+  return true;
+}
+
+bool readIdentifier(const char *text, uint64_t &value) {
+  if (strlen(text) != 16 || strspn(text, "0123456789abcdef") != 16) return false;
+  value = strtoull(text, nullptr, 16);
+  return value != 0;
+}
+
+template <size_t Size>
+bool readText(const char *text, char (&value)[Size]) {
+  const size_t length = strlen(text);
+  if (!length || length >= Size) return false;
+  for (const char *c = text; *c; ++c) if (*c < ' ' || *c > '~') return false;
+  memcpy(value, text, length + 1);
+  return true;
+}
+
+bool parseRooms(char *body, HomeTiles &home) {
+  if (!*body) return true; // Readings from an integration installed before room configuration.
+  char *header = takeField(body, '\n');
+  if (!header || strncmp(header, "rooms\t", 6) != 0) return false;
+  int rooms = 0;
+  if (!readCount(header + 6, kHomeRoomLimit, rooms)) return false;
+  int first = 0;
+  for (int i = 0; i < rooms; ++i) {
+    char *line = takeField(body, '\n');
+    if (!line) return false;
+    char *identifier = takeField(line, '\t');
+    char *label = takeField(line, '\t');
+    auto &room = home.rooms[i];
+    int count = 0;
+    if (!identifier || !label || !readIdentifier(identifier, room.id) ||
+        !readText(label, room.label) || !readCount(line, kHomeTileLimit - first, count)) return false;
+    room.first = first;
+    room.count = count;
+    for (int j = 0; j < count; ++j) {
+      line = takeField(body, '\n');
+      if (!line) return false;
+      const char *kind = takeField(line, '\t');
+      identifier = takeField(line, '\t');
+      label = takeField(line, '\t');
+      auto &tile = home.tiles[first++];
+      if (!kind || !identifier || !label || strlen(kind) != 1 ||
+          !readText(label, tile.label) || !readText(line, tile.value)) return false;
+      if (*kind == 'r' && !*identifier) {
+        tile.kind = HomeTileKind::Sensor;
+        tile.id = 0;
+      } else if ((*kind == 'b' || *kind == 's') && readIdentifier(identifier, tile.id)) {
+        tile.kind = *kind == 'b' ? HomeTileKind::Button : HomeTileKind::Switch;
+      } else return false;
+    }
+  }
+  home.roomCount = rooms;
+  return *body == '\0';
+}
+}
+
 void clearHomeAssistantReadings(DashboardData &data) {
   data.homeAssistant = true;
   data.sampleFeedOnline = false;
@@ -14,6 +87,8 @@ void clearHomeAssistantReadings(DashboardData &data) {
   data.homeBatterySoc = data.haEvCharging = -1;
   data.haEvStatus[0] = data.haEvMode[0] = data.haWeather[0] = '\0';
   data.haWeatherIcon = false;
+  data.haRoomSupport = false;
+  data.homeTiles.roomCount = 0;
 }
 
 bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
@@ -25,10 +100,14 @@ bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
     *newline = '\0';
     body = newline + 1;
   }
-  if (*body || strcmp(fields[0], "1") != 0) return false;
+  if (strcmp(fields[0], "1") != 0) return false;
 
-  DashboardData result = data;
+  // The decoder runs on the Arduino loop. Keep the full staging area off its stack.
+  static DashboardData result;
+  result = data;
   clearHomeAssistantReadings(result);
+  result.haRoomSupport = *body != '\0';
+  if (!parseRooms(body, result.homeTiles)) return false;
   struct Quantity { int field; int *target; float scale; };
   const Quantity quantities[] = {
       {1, &result.solarWatts, 1}, {2, &result.haTotalLoad, 1}, {3, &result.homeWatts, 1},
@@ -75,4 +154,23 @@ bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
   result.sampleFeedOnline = true;
   data = result;
   return true;
+}
+
+void loadSampleHomeRooms(HomeTiles &home) {
+  constexpr HomeRoom rooms[] = {{1, "Living room", 0, 10}, {2, "Kitchen", 10, 4}};
+  constexpr auto sensor = HomeTileKind::Sensor;
+  constexpr auto toggle = HomeTileKind::Switch;
+  constexpr auto button = HomeTileKind::Button;
+  constexpr HomeTile tiles[] = {
+      {0, sensor, "Temperature", "22.8 C"}, {0, sensor, "Humidity", "58%"},
+      {0, sensor, "Front door", "Closed"}, {0, sensor, "Light level", "245 lx"},
+      {0, sensor, "Air quality", "425 ppm"}, {1, toggle, "Floor lamp", "On"},
+      {2, toggle, "Ceiling light", "Off"}, {3, toggle, "Reading lamp", "Off"},
+      {4, toggle, "Fan plug", "Off"}, {5, button, "Locate remote", "Press"},
+      {0, sensor, "Temperature", "23.4 C"}, {0, sensor, "Window", "Closed"},
+      {6, toggle, "Counter light", "On"}, {7, button, "Find timer", "Press"},
+  };
+  memcpy(home.rooms, rooms, sizeof(rooms));
+  memcpy(home.tiles, tiles, sizeof(tiles));
+  home.roomCount = sizeof(rooms) / sizeof(rooms[0]);
 }

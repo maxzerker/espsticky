@@ -7,6 +7,8 @@
 #include <esp_random.h>
 #include <lwip/sockets.h>
 #include <math.h>
+#include <memory>
+#include <new>
 #include <stdlib.h>
 #include "StickyNetwork.h"
 #include "StickySnapshot.h"
@@ -26,6 +28,8 @@ constexpr uint16_t kHaDiscoveryPort = 8767;
 constexpr char kHaConfigKey[] = "haPairing";
 constexpr char kHaPairPath[] = "/api/webhook/espsticky_pair_v1";
 constexpr char kHaSnapshotPath[] = "/api/webhook/espsticky_snapshot_v1";
+constexpr char kHaControlPath[] = "/api/webhook/espsticky_control_v1";
+constexpr size_t kHaSnapshotCapacity = 512 + kHomeRoomLimit * 46 + kHomeTileLimit * 68;
 
 struct NetworkSettings {
   char ssid[33];
@@ -40,7 +44,7 @@ struct HomeAssistantSettings {
   char token[44];
 };
 HomeAssistantSettings homeAssistant{};
-enum class RadioState { Off, Scanning, Setup, Sync, Pair };
+enum class RadioState { Off, Scanning, Setup, Sync, Pair, Control };
 enum class JoinPath { Scan, Cached, Fallback };
 enum class SyncResult { Ok, JoinFailed, FetchFailed };
 RadioState radio = RadioState::Off;
@@ -271,26 +275,51 @@ void haUrl(char (&url)[80], const IPAddress &ip, uint16_t port, const char *path
   snprintf(url, sizeof(url), "http://%u.%u.%u.%u:%u%s", ip[0], ip[1], ip[2], ip[3], port, path);
 }
 
-bool fetchHomeAssistant(DashboardData &data) {
+bool startHomeAssistantRequest(HTTPClient &request, WiFiClient &socket, const char *path) {
   const IPAddress ip(homeAssistant.ip);
   if (!sameLan(ip)) return false;
   char url[80];
-  haUrl(url, ip, homeAssistant.port, kHaSnapshotPath);
-  WiFiClient socket;
-  HTTPClient request;
+  haUrl(url, ip, homeAssistant.port, path);
   if (!startRequest(request, socket, url)) return false;
   char id[13];
   deviceId(id);
   request.addHeader("X-Sticky-Device", id);
   request.addHeader("X-Sticky-Token", homeAssistant.token);
+  return true;
+}
+
+bool fetchHomeAssistant(DashboardData &data) {
+  WiFiClient socket;
+  HTTPClient request;
+  if (!startHomeAssistantRequest(request, socket, kHaSnapshotPath)) return false;
   request.addHeader("Accept", "text/plain");
+  request.addHeader("X-Sticky-Rooms", "1");
+  std::unique_ptr<char[]> body(new (std::nothrow) char[kHaSnapshotCapacity]);
+  if (!body) return false;
   const int status = request.GET();
-  char body[512];
-  if (status != HTTP_CODE_OK || !readBody(request, body, sizeof(body))) {
+  if (status != HTTP_CODE_OK || !readBody(request, body.get(), kHaSnapshotCapacity)) {
     Serial1.printf("Home Assistant snapshot: HTTP %d\n", status);
     return false;
   }
-  return parseHomeAssistantSnapshot(body, data);
+  return parseHomeAssistantSnapshot(body.get(), data);
+}
+
+HomeActionResult sendHomeControl(uint64_t id, HomeVerb verb) {
+  WiFiClient socket;
+  HTTPClient request;
+  if (!startHomeAssistantRequest(request, socket, kHaControlPath)) return HomeActionResult::Offline;
+  request.setTimeout(4000);
+  request.addHeader("Content-Type", "text/plain");
+  const char *command = verb == HomeVerb::TurnOn ? "on" : verb == HomeVerb::TurnOff ? "off" : "press";
+  char payload[40];
+  snprintf(payload, sizeof(payload), "%016llx %s %08lx%08lx", static_cast<unsigned long long>(id), command,
+           static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
+  // A lost response may follow a successful button press. Send only once per confirmation.
+  const int status = request.POST(String(payload));
+  Serial1.printf("Home Assistant control: HTTP %d\n", status);
+  if (status == HTTP_CODE_NO_CONTENT) return HomeActionResult::Sent;
+  if (status >= 400 && status < 500) return HomeActionResult::Rejected;
+  return HomeActionResult::NoReply;
 }
 
 PairResult pairHomeAssistant(Preferences &preferences, DashboardData &data, const char *code) {
@@ -499,6 +528,33 @@ PairResult pollHomeAssistantPair(Preferences &preferences, DashboardData &data, 
   rememberAccessPoint(WiFi.RSSI());
   const auto result = pairHomeAssistant(preferences, data, code);
   if (result == PairResult::Paired) data.wifiRssi = WiFi.RSSI();
+  stop();
+  return result;
+}
+
+bool startHomeControl() {
+  if (!validToken(homeAssistant.token)) return false;
+  if (radio == RadioState::Sync) {
+    radio = RadioState::Control;
+    return true;
+  }
+  return beginSavedJoin(RadioState::Control);
+}
+
+HomeActionResult pollHomeControl(DashboardData &data, uint64_t id, HomeVerb verb) {
+  if (radio != RadioState::Control) return HomeActionResult::Offline;
+  if (joinPending()) return HomeActionResult::Sending;
+  if (WiFi.status() != WL_CONNECTED) {
+    if (joinPath == JoinPath::Cached && fallBackToScan()) return HomeActionResult::Sending;
+    data.sampleFeedOnline = false;
+    data.wifiRssi = 0;
+    stop();
+    return HomeActionResult::Offline;
+  }
+  data.wifiRssi = WiFi.RSSI();
+  rememberAccessPoint(data.wifiRssi);
+  const auto result = sendHomeControl(id, verb);
+  data.sampleFeedOnline = fetchHomeAssistant(data);
   stop();
   return result;
 }

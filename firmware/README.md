@@ -19,7 +19,7 @@ arduino-cli compile --fqbn 'esp32:esp32:esp32s3:PSRAM=opi,FlashSize=32M,CDCOnBoo
 
 ## Try the sample dashboard
 
-- **Home** groups solar production, daily yield, total load, and grid flow beside a vertical home-battery gauge. Four large tiles show the sample Home Assistant readings. Tap the weather icon to open the outlook.
+- **Home** groups solar production, daily yield, total load, and grid flow beside a vertical home-battery gauge. Tap the weather icon to open the outlook. The sample Home Assistant panel has Living room and Kitchen, with separate Sensors and Controls views. Swipe or tap a dot to find more Living room tiles. Confirm a sample switch or button to try the control flow before pairing.
 - **Solar** shows power flow and today's generation, load and export. Stop charging under **EV**, or use **Settings → Sample loads**, to see a zero-load branch disappear.
 - **EV** has sample Start/Stop controls, Normal and PV Surplus modes, and a current-limit picker. Starting and stopping require a second tap in a confirmation dialog. A preset changes the limit only after **Apply limit**.
 - **Settings → Display** defaults to **Fast**, which uses a fine black-and-white pattern for the weather shades and updates the changed area with partial refresh. **Gray4** uses the panel’s native grayscale and redraws the full screen. **B&W** uses partial refresh when **Settings → Battery → B&W saver** is enabled.

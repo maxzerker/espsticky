@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 
 enum class Page : uint8_t { Home, Solar, Ev, Settings };
 enum class SettingsPage : uint8_t { Device, More };
@@ -39,6 +40,61 @@ constexpr int kSampleBatteryWatts = 820;
 constexpr int kSampleBatterySoc = 64;
 constexpr uint8_t kSampleEvRequestAmps = 16;
 constexpr int kUnavailableReading = INT32_MIN;
+constexpr int kHomeRoomLimit = 8;
+constexpr int kHomeTileLimit = 48;
+
+enum class HomeTileKind : uint8_t { Sensor, Switch, Button };
+enum class HomeVerb : uint8_t { None, TurnOn, TurnOff, Press };
+enum class HomeActionResult : uint8_t { Confirm, Sending, Sent, Offline, Rejected, NoReply };
+
+struct HomeTile {
+  uint64_t id;
+  HomeTileKind kind;
+  char label[25];
+  char value[23];
+
+  HomeVerb verb() const {
+    if (kind == HomeTileKind::Button && strcmp(value, "Unavailable") != 0) return HomeVerb::Press;
+    if (kind != HomeTileKind::Switch) return HomeVerb::None;
+    if (strcmp(value, "On") == 0) return HomeVerb::TurnOff;
+    if (strcmp(value, "Off") == 0) return HomeVerb::TurnOn;
+    return HomeVerb::None;
+  }
+};
+
+struct HomeRoom {
+  uint64_t id;
+  char label[25];
+  uint8_t first;
+  uint8_t count;
+};
+
+struct HomeTiles {
+  HomeRoom rooms[kHomeRoomLimit]{};
+  HomeTile tiles[kHomeTileLimit]{};
+  uint8_t roomCount = 0;
+
+  const HomeRoom *room(uint64_t id) const {
+    if (!roomCount) return nullptr;
+    for (int i = 0; i < roomCount; ++i) if (rooms[i].id == id) return &rooms[i];
+    return &rooms[0];
+  }
+
+  const HomeTile *control(uint64_t id) const {
+    if (!id || !roomCount) return nullptr;
+    const auto &last = rooms[roomCount - 1];
+    for (int i = 0; i < last.first + last.count; ++i) if (tiles[i].id == id) return &tiles[i];
+    return nullptr;
+  }
+
+  int visible(const HomeRoom &room, bool controls, uint8_t (&indices)[kHomeTileLimit]) const {
+    int count = 0;
+    for (int i = room.first; i < room.first + room.count; ++i) {
+      if ((tiles[i].kind != HomeTileKind::Sensor) == controls) indices[count++] = i;
+    }
+    return count;
+  }
+};
 
 struct DashboardData {
   int solarWatts = kSampleSolarWatts;
@@ -65,6 +121,7 @@ struct DashboardData {
   uint8_t evRequestAmps = kSampleEvRequestAmps;
   Weather weather = Weather::PartlyCloudy;
   bool homeAssistant = false;
+  bool haRoomSupport = false;
   bool haWeatherIcon = false;
   int haTotalLoad = kUnavailableReading;
   int haGrid = kUnavailableReading;
@@ -76,6 +133,7 @@ struct DashboardData {
   char haWeather[32] = {};
   char haEvStatus[32] = {};
   char haEvMode[32] = {};
+  HomeTiles homeTiles;
 
   int chargerAmps() const {
     if (!evCharging) return 0;
@@ -123,7 +181,7 @@ struct Settings {
   bool sleepChime = true;
 };
 
-enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant };
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant, HomeRooms, HomeAction };
 
 struct HomeAssistantPairView {
   char code[7] = {};
@@ -168,4 +226,18 @@ struct ViewState {
   int focused = -1;
   bool sleeping = false;
   bool liveDemo = false;
+  uint64_t homeRoom = 0;
+  uint64_t homeControl = 0;
+  uint8_t homePage = 0;
+  bool homeControls = false;
+  bool homeExpanded = false;
+  HomeVerb homeVerb = HomeVerb::None;
+  HomeActionResult homeActionResult = HomeActionResult::Confirm;
 };
+
+constexpr int homeTilesPerPage(bool expanded) { return expanded ? 6 : 4; }
+
+inline int homePageCount(int tiles, bool expanded) {
+  const int pageSize = homeTilesPerPage(expanded);
+  return (tiles + pageSize - 1) / pageSize;
+}

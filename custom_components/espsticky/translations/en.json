@@ -41,7 +41,29 @@
     "step": {
       "init": {
         "title": "ESPSticky",
-        "menu_options": { "mapping": "Entity mapping", "preview": "Preview readings", "pair": "Pair a Sticky", "revoke": "Remove a Sticky" }
+        "menu_options": { "rooms": "Home rooms and tiles", "mapping": "Entity mapping", "preview": "Preview readings", "pair": "Pair a Sticky", "revoke": "Remove a Sticky" }
+      },
+      "rooms": {
+        "title": "Home rooms and tiles",
+        "description": "Choose the Home Assistant areas that appear on the Sticky. You can expose up to eight rooms and 48 tiles. Controls are available on all paired displays.",
+        "menu_options": { "add_room": "Add a room", "edit_room": "Edit a room's tiles", "remove_room": "Remove a room" }
+      },
+      "add_room": {
+        "title": "Add a room",
+        "data": { "area": "Home Assistant area" }
+      },
+      "edit_room": {
+        "title": "Edit room tiles",
+        "data": { "area": "Room" }
+      },
+      "remove_room": {
+        "title": "Remove a room from the Sticky",
+        "data": { "area": "Room" }
+      },
+      "room_entities": {
+        "title": "Tiles for {room}",
+        "description": "Select the entities you want to see or control in this room. Switches, lights, and toggle helpers support on and off. Buttons run once per confirmed press.",
+        "data": { "sensors": "Sensors and binary sensors", "controls": "Switches, lights, toggle helpers and buttons" }
       },
       "mapping": {
         "title": "Edit entity mapping",
@@ -78,13 +100,18 @@
       },
       "revoke": {
         "title": "Remove a Sticky",
-        "description": "The selected Sticky will lose access to dashboard readings until it pairs again.",
+        "description": "The selected Sticky will lose access to dashboard readings and room controls until it pairs again.",
         "data": { "device": "Sticky" }
       }
     },
     "error": {
       "new_code": "The previous code is no longer active. Use the new code shown above.",
-      "pairing_pending": "Waiting for the Sticky. Enter the code on the display, then submit again."
+      "pairing_pending": "Waiting for the Sticky. Enter the code on the display, then submit again.",
+      "room_already_added": "This area is already on the Sticky. Edit its tiles from the rooms menu.",
+      "room_limit": "You can add up to eight rooms.",
+      "tile_limit": "Choose no more than 48 tiles across all rooms.",
+      "unknown_area": "Choose an existing Home Assistant area.",
+      "invalid_entity_type": "Choose entities of the supported types."
     },
     "abort": { "local_http_unavailable": "This preview needs Home Assistant’s local HTTP listener for pairing." }
   }
