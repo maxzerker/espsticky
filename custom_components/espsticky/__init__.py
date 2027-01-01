@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 import hashlib
 from ipaddress import AddressValueError, IPv4Address
+import json
 import re
 import secrets
 from time import monotonic
@@ -25,7 +26,7 @@ from .snapshot import enabled_categories, encode_snapshot, snapshot
 from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
-PLATFORMS = (Platform.SENSOR,)
+PLATFORMS = (Platform.SENSOR, Platform.BUTTON)
 DEVICE_PAIRED = f"{DOMAIN}.{{entry_id}}.paired"
 TELEMETRY_UPDATED = f"{DOMAIN}.{{entry_id}}.{{device_id}}.telemetry"
 NUMERIC_TELEMETRY_HEADERS = (
@@ -44,6 +45,9 @@ CONTROL_REQUEST = re.compile(rb"([0-9a-f]{16}) (on|off|press) ([0-9a-f]{16})")
 NO_CACHE = {"Cache-Control": "no-store"}
 REVISION_HEADERS = {"readings": "X-Sticky-Readings-Revision", "rooms": "X-Sticky-Rooms-Revision",
                     "solar": "X-Sticky-Solar-Revision"}
+SETTINGS_REVISION_HEADER = "X-Sticky-Settings-Revision"
+BEEP_HEADER = "X-Sticky-Beep"
+BEEP_EXPIRY_SECONDS = 20 * 60
 
 
 def current_mapping(entry):
@@ -75,6 +79,8 @@ class Bridge:
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.devices = {}
         self.telemetry = {}
+        self.command_devices = set()
+        self.pending_beeps = {}
         self.lock = asyncio.Lock()
         self.pairing: Pairing | None = None
         self.discovery = None
@@ -154,40 +160,72 @@ class Bridge:
                     latest["ip_address"] = str(address)
         async_dispatcher_send(hass, TELEMETRY_UPDATED.format(entry_id=self.entry.entry_id, device_id=device))
 
+    @callback
+    def async_queue_beep(self, device):
+        if device not in self.devices or device not in self.command_devices:
+            raise HomeAssistantError("The Sticky must sync with firmware that supports the Beep button.")
+        # Coalesce repeated presses while the Sticky waits for its next sync.
+        self.pending_beeps[device] = (secrets.token_hex(8), monotonic() + BEEP_EXPIRY_SECONDS)
+
+    @callback
+    def async_sync_headers(self, device, request, settings_revision):
+        headers = {**NO_CACHE, SETTINGS_REVISION_HEADER: settings_revision}
+        if (beep := self.pending_beeps.get(device)) is not None:
+            nonce, expires = beep
+            if monotonic() >= expires or request.headers.get("X-Sticky-Beep-Ack") == nonce:
+                self.pending_beeps.pop(device)
+            else:
+                headers[BEEP_HEADER] = nonce
+        return headers
+
     async def readings(self, hass, _webhook_id, request):
         device = self.authorized_device(request)
         if device is None:
             return web.Response(status=401, headers=NO_CACHE)
+        plain_text = request.headers.get("Accept") == "text/plain"
+        supports_commands = plain_text and request.headers.get("X-Sticky-Commands") == "1"
+        if supports_commands:
+            self.command_devices.add(device)
+        elif plain_text:
+            self.command_devices.discard(device)
+            self.pending_beeps.pop(device, None)
         self.async_record_contact(hass, device, request.headers)
         mapping = current_mapping(self.entry)
-        plain_text = request.headers.get("Accept") == "text/plain"
         include_history = plain_text and request.headers.get("X-Sticky-Solar-History") == "1"
         if not include_history:
             self.solar_history.async_prepare(hass, mapping)
         values = snapshot(hass.states, mapping)
         if plain_text:
+            rooms = configured_rooms(self.entry)
             readings = encode_snapshot(values)
             if request.headers.get("X-Sticky-Categories") == "1":
                 readings += f"categories\t{enabled_categories(mapping)}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
-                sections.append(("rooms", encode_rooms(hass, configured_rooms(self.entry))))
+                sections.append(("rooms", encode_rooms(hass, rooms)))
             if include_history:
                 history = await self.solar_history.async_read(hass, mapping)
                 if self.authorized_device(request) is None:
                     return web.Response(status=401, headers=NO_CACHE)
                 sections.append(("solar", history))
+            response_headers = NO_CACHE
+            refresh_settings = False
+            if supports_commands:
+                settings = json.dumps((mapping, list(rooms.items())), sort_keys=True, separators=(",", ":"))
+                revision = hashlib.blake2b(settings.encode(), digest_size=8).hexdigest()
+                refresh_settings = request.headers.get(SETTINGS_REVISION_HEADER) != revision
+                response_headers = self.async_sync_headers(device, request, revision)
             if request.headers.get("X-Sticky-Delta") != "1":
-                return web.Response(text="".join(body for _, body in sections), headers=NO_CACHE)
+                return web.Response(text="".join(body for _, body in sections), headers=response_headers)
 
             changed = []
             for name, body in sections:
                 revision = hashlib.blake2b(body.encode(), digest_size=8).hexdigest()
-                if request.headers.get(REVISION_HEADERS[name]) != revision:
+                if refresh_settings or request.headers.get(REVISION_HEADERS[name]) != revision:
                     changed.append(f"{name}\t{revision}\n{body}")
             if changed:
-                return web.Response(text="delta\t1\n" + "".join(changed), headers=NO_CACHE)
-            return web.Response(status=204, headers=NO_CACHE)
+                return web.Response(text="delta\t1\n" + "".join(changed), headers=response_headers)
+            return web.Response(status=204, headers=response_headers)
         return web.json_response(values, headers=NO_CACHE)
 
     async def control(self, hass, _webhook_id, request):
@@ -244,6 +282,8 @@ class Bridge:
             await self.store.async_save(devices)
             self.devices = devices
             self.telemetry.pop(device_id, None)
+            self.command_devices.discard(device_id)
+            self.pending_beeps.pop(device_id, None)
             self.recent_commands.pop(device_id, None)
             if self.pairing and self.pairing.device_id == device_id:
                 self.pairing = None
@@ -288,7 +328,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     webhook.async_register(hass, DOMAIN, "ESPSticky pairing", PAIR_HOOK, bridge.pair,
                            local_only=True, allowed_methods=("POST",))
-    webhook.async_register(hass, DOMAIN, "ESPSticky read-only snapshot", SNAPSHOT_HOOK, bridge.readings,
+    webhook.async_register(hass, DOMAIN, "ESPSticky dashboard sync", SNAPSHOT_HOOK, bridge.readings,
                            local_only=True, allowed_methods=("GET",))
     webhook.async_register(hass, DOMAIN, "ESPSticky room controls", CONTROL_HOOK, bridge.control,
                            local_only=True, allowed_methods=("POST",))

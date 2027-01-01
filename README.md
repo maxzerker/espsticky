@@ -23,6 +23,8 @@ In Fast mode on battery, each scheduled wake checks for updates with a single re
 
 Open a paired Sticky under **Settings → Devices & services → ESPSticky** to see **Battery level**, **Wi-Fi RSSI**, **Wi-Fi SSID**, **IP address**, and **Last contact**. The Sticky reports its own battery and network details with each regular sync. Home Assistant keeps the latest reported values while the display sleeps and records the time of each authenticated sync, including when the dashboard has no changes. Use firmware with SSID and IP reporting to populate the two network sensors.
 
+When you save entity mappings or room settings, each paired Sticky reloads its dashboard configuration at the next regular sync. On the Sticky’s Home Assistant device page, press **Beep** or target that button with the `button.press` action in an automation. The Sticky plays a short alert at its next sync, including during automatic standby. Repeated presses before a sync produce one alert. Pending beeps expire after 20 minutes or when the integration restarts. Both features require updated firmware.
+
 ## Solar history
 
 Open **Solar → Today** on the Sticky and switch between **Solar**, **Load**, and **Export**. ESPSticky reads the mapped power sensors from Home Assistant Recorder and groups today's readings into 15-minute average kW bars. The timeline follows Home Assistant's local time. Gaps indicate missing recorded readings.

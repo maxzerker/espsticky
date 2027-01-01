@@ -78,6 +78,9 @@
     "abort": { "already_configured": "ESPSticky is already configured. Open Configure to add another display." }
   },
   "entity": {
+    "button": {
+      "beep": { "name": "Beep" }
+    },
     "sensor": {
       "battery_level": { "name": "Battery level" },
       "wifi_rssi": { "name": "Wi-Fi RSSI" },

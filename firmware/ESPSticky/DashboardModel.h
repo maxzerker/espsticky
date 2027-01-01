@@ -148,6 +148,9 @@ struct DashboardData {
   uint64_t haReadingsRevision = 0;
   uint64_t haRoomsRevision = 0;
   uint64_t haSolarRevision = 0;
+  uint64_t haSettingsRevision = 0;
+  uint64_t haPendingBeep = 0;
+  uint64_t haBeepAck = 0;
   HomeTiles homeTiles;
   SolarDay solarDay;
 

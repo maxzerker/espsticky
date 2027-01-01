@@ -23,8 +23,7 @@ bool readCount(const char *text, int maximum, int &value) {
 }
 
 bool readIdentifier(const char *text, uint64_t &value) {
-  if (strlen(text) != 16 || strspn(text, "0123456789abcdef") != 16) return false;
-  value = strtoull(text, nullptr, 16);
+  value = parseHomeAssistantIdentifier(text);
   return value != 0;
 }
 
@@ -200,7 +199,7 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
   return true;
 }
 
-bool parseDelta(char *body, DashboardData &result) {
+bool parseDelta(char *body, DashboardData &result, bool refreshSettings) {
   bool readings = false;
   bool rooms = false;
   bool solar = false;
@@ -224,9 +223,14 @@ bool parseDelta(char *body, DashboardData &result) {
       solar = true;
     } else return false;
   }
-  return result.haReadingsRevision && (readings || rooms || solar);
+  return result.haReadingsRevision && (refreshSettings ? readings && rooms : readings || rooms || solar);
 }
 }  // namespace
+
+uint64_t parseHomeAssistantIdentifier(const char *text) {
+  if (!text || strlen(text) != 16 || strspn(text, "0123456789abcdef") != 16) return 0;
+  return strtoull(text, nullptr, 16);
+}
 
 void clearHomeAssistantReadings(DashboardData &data) {
   data.homeAssistant = true;
@@ -237,15 +241,23 @@ void clearHomeAssistantReadings(DashboardData &data) {
   data.solarDay.date = 0;
   data.solarDay.slots = 0;
   data.haReadingsRevision = data.haRoomsRevision = data.haSolarRevision = 0;
+  data.haSettingsRevision = data.haPendingBeep = data.haBeepAck = 0;
 }
 
-bool parseHomeAssistantSnapshot(char *body, DashboardData &data, bool solarHistory) {
+bool parseHomeAssistantSnapshot(char *body, DashboardData &data, bool solarHistory, uint64_t settingsRevision) {
   // The decoder runs on the Arduino loop. Keep the staging area off its stack and apply a response atomically.
   static DashboardData result;
   result = data;
+  const bool refreshSettings = settingsRevision && settingsRevision != result.haSettingsRevision;
+  if (refreshSettings) {
+    result.haSettingsRevision = settingsRevision;
+    result.haSolarRevision = 0;
+    result.solarDay.date = 0;
+    result.solarDay.slots = 0;
+  }
   constexpr char deltaMarker[] = "delta\t1\n";
   if (strncmp(body, deltaMarker, sizeof(deltaMarker) - 1) == 0) {
-    if (!parseDelta(body + sizeof(deltaMarker) - 1, result)) return false;
+    if (!parseDelta(body + sizeof(deltaMarker) - 1, result, refreshSettings)) return false;
   } else {
     if (!parseReadingsSection(body, result)) return false;
     result.haReadingsRevision = result.haRoomsRevision = result.haSolarRevision = 0;

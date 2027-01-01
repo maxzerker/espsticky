@@ -90,6 +90,7 @@ struct BuzzerNote {
   uint16_t durationMs;
 };
 constexpr BuzzerNote kTouchBeep[] = {{1850, 28}};
+constexpr BuzzerNote kHomeAssistantBeep[] = {{1850, 80}, {0, 55}, {1850, 80}};
 constexpr BuzzerNote kWakeChime[] = {{880, 52}, {0, 22}, {1175, 63}, {0, 22}, {1319, 95}};
 constexpr BuzzerNote kSleepChime[] = {{1319, 52}, {0, 22}, {1175, 63}, {0, 22}, {880, 95}};
 
@@ -258,6 +259,14 @@ void finishBuzzer() {
   const int32_t remaining = static_cast<int32_t>(buzzerIdleAt - millis());
   if (remaining > 0) delay(remaining);
   stopBuzzer();
+}
+
+void playPendingHomeAssistantBeep() {
+  if (!data.haPendingBeep || buzzerActive) return;
+  playBuzzer(kHomeAssistantBeep);
+  data.haBeepAck = data.haPendingBeep;
+  data.haPendingBeep = 0;
+  Serial1.println("Home Assistant beep played");
 }
 
 void initializePower(bool keepTouchPowered) {
@@ -1749,6 +1758,11 @@ void sleepAutomatically(bool afterTimerSync = false) {
       return;
     }
   }
+  if (data.haPendingBeep) {
+    finishBuzzer();
+    playPendingHomeAssistantBeep();
+    finishBuzzer();
+  }
   const uint32_t syncSeconds = testStandbyOnUsb ? kTestSyncSeconds : settings.standbySeconds;
   const uint32_t sleepMs = syncSeconds * 1000 - (afterTimerSync ? min(millis(), (syncSeconds - 1) * 1000UL) : 0);
   const uint64_t sleepUs = static_cast<uint64_t>(sleepMs) * 1000;
@@ -2025,7 +2039,10 @@ void stickyLoop() {
   updateImuMode();
   pollMotion(now);
   if (sleepRequested) sleepNow();
-  if (sleepChord == SleepChord::Idle && !gesture.down) pollNetwork(millis());
+  if (sleepChord == SleepChord::Idle && !gesture.down) {
+    pollNetwork(millis());
+    playPendingHomeAssistantBeep();
+  }
   if (view.liveDemo && !sleepRequested && sleepChord == SleepChord::Idle &&
       now - lastLiveDemoUpdate >= kLiveDemoIntervalMs) advanceSampleReadings(now);
   if (sleepChord == SleepChord::Idle && !(gesture.down && gesture.pageSwipe) &&
@@ -2034,6 +2051,8 @@ void stickyLoop() {
     flushPendingPaint(view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant);
   }
   const uint32_t idleMs = testStandbyOnUsb ? kTestIdleMs : kStandbyIdleMs;
-  if (standbyEligible && inputArmed && sleepChord == SleepChord::Idle && millis() - lastActivity >= idleMs) sleepAutomatically();
+  if (standbyEligible && inputArmed && sleepChord == SleepChord::Idle && !buzzerActive && millis() - lastActivity >= idleMs) {
+    sleepAutomatically();
+  }
   delay(8);
 }

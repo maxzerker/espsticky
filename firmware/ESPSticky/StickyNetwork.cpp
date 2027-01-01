@@ -29,6 +29,8 @@ constexpr char kHaConfigKey[] = "haPairing";
 constexpr char kHaPairPath[] = "/api/webhook/espsticky_pair_v1";
 constexpr char kHaSnapshotPath[] = "/api/webhook/espsticky_snapshot_v1";
 constexpr char kHaControlPath[] = "/api/webhook/espsticky_control_v1";
+constexpr char kHaSettingsRevisionHeader[] = "X-Sticky-Settings-Revision";
+constexpr char kHaBeepHeader[] = "X-Sticky-Beep";
 constexpr size_t kHaSnapshotCapacity = 512 + kHomeRoomLimit * 46 + kHomeTileLimit * 68;
 constexpr size_t kHaSolarHistoryCapacity = 96 + 3 * kSolarDaySlots * 8;
 
@@ -323,27 +325,41 @@ bool fetchHomeAssistant(DashboardData &data, const NetworkSettings &network, boo
   request.addHeader("X-Sticky-Rooms", "1");
   request.addHeader("X-Sticky-Delta", "1");
   request.addHeader("X-Sticky-Categories", "1");
+  request.addHeader("X-Sticky-Commands", "1");
   if (solarHistory) request.addHeader("X-Sticky-Solar-History", "1");
-  auto addRevision = [&](const char *header, uint64_t revision) {
+  auto addIdentifier = [&](const char *header, uint64_t revision) {
     if (!revision) return;
     char text[17];
     snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(revision));
     request.addHeader(header, text);
   };
-  addRevision("X-Sticky-Readings-Revision", data.haReadingsRevision);
-  addRevision("X-Sticky-Rooms-Revision", data.haRoomsRevision);
-  if (solarHistory) addRevision("X-Sticky-Solar-Revision", data.haSolarRevision);
+  addIdentifier("X-Sticky-Readings-Revision", data.haReadingsRevision);
+  addIdentifier("X-Sticky-Rooms-Revision", data.haRoomsRevision);
+  addIdentifier(kHaSettingsRevisionHeader, data.haSettingsRevision);
+  addIdentifier("X-Sticky-Beep-Ack", data.haBeepAck);
+  if (solarHistory) addIdentifier("X-Sticky-Solar-Revision", data.haSolarRevision);
+  const char *headers[] = {kHaSettingsRevisionHeader, kHaBeepHeader};
+  request.collectHeaders(headers, 2);
   const int status = request.GET();
-  if (status == HTTP_CODE_NO_CONTENT) return data.haReadingsRevision != 0;
-  const int length = request.getSize();
-  const size_t capacity = kHaSnapshotCapacity + (solarHistory ? kHaSolarHistoryCapacity : 0) + 96;
-  if (status != HTTP_CODE_OK || length <= 0 || static_cast<size_t>(length) >= capacity) {
-    Serial1.printf("Home Assistant snapshot: HTTP %d\n", status);
-    return false;
+  const uint64_t settingsRevision = parseHomeAssistantIdentifier(request.header(kHaSettingsRevisionHeader).c_str());
+  if (status == HTTP_CODE_NO_CONTENT) {
+    if (!data.haReadingsRevision || (settingsRevision && settingsRevision != data.haSettingsRevision)) return false;
+  } else {
+    const int length = request.getSize();
+    const size_t capacity = kHaSnapshotCapacity + (solarHistory ? kHaSolarHistoryCapacity : 0) + 96;
+    if (status != HTTP_CODE_OK || length <= 0 || static_cast<size_t>(length) >= capacity) {
+      Serial1.printf("Home Assistant snapshot: HTTP %d\n", status);
+      return false;
+    }
+    std::unique_ptr<char[]> body(new (std::nothrow) char[length + 1]);
+    if (!body || !readBody(request, body.get(), length + 1)) return false;
+    const bool changedSettings = settingsRevision && settingsRevision != data.haSettingsRevision;
+    if (!parseHomeAssistantSnapshot(body.get(), data, solarHistory, settingsRevision)) return false;
+    if (changedSettings) Serial1.println("Home Assistant settings updated");
   }
-  std::unique_ptr<char[]> body(new (std::nothrow) char[length + 1]);
-  if (!body || !readBody(request, body.get(), length + 1)) return false;
-  return parseHomeAssistantSnapshot(body.get(), data, solarHistory);
+  const uint64_t beep = parseHomeAssistantIdentifier(request.header(kHaBeepHeader).c_str());
+  data.haPendingBeep = beep != data.haBeepAck ? beep : 0;
+  return true;
 }
 
 HomeActionResult sendHomeControl(uint64_t id, HomeVerb verb) {
