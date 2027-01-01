@@ -81,6 +81,8 @@
     "sensor": {
       "battery_level": { "name": "Battery level" },
       "wifi_rssi": { "name": "Wi-Fi RSSI" },
+      "wifi_ssid": { "name": "Wi-Fi SSID" },
+      "ip_address": { "name": "IP address" },
       "last_contact": { "name": "Last contact" }
     }
   },

@@ -293,13 +293,32 @@ bool startHomeAssistantRequest(HTTPClient &request, WiFiClient &socket, const ch
   return true;
 }
 
-bool fetchHomeAssistant(DashboardData &data, bool solarHistory = false) {
+void addWifiTelemetry(HTTPClient &request, const NetworkSettings &network) {
+  const int rssi = WiFi.RSSI();
+  if (rssi >= -127 && rssi < 0) request.addHeader("X-Sticky-Wifi-Rssi", String(rssi));
+  const IPAddress address = WiFi.localIP();
+  if (static_cast<uint32_t>(address)) request.addHeader("X-Sticky-Ip-Address", address.toString());
+
+  const size_t length = strnlen(network.ssid, sizeof(network.ssid));
+  if (length == 0 || length == sizeof(network.ssid)) return;
+  // Encode SSID bytes so spaces and non-ASCII characters survive the HTTP header.
+  constexpr char digits[] = "0123456789abcdef";
+  char ssidHex[2 * sizeof(network.ssid) - 1];
+  for (size_t index = 0; index < length; ++index) {
+    const auto byte = static_cast<uint8_t>(network.ssid[index]);
+    ssidHex[2 * index] = digits[byte >> 4];
+    ssidHex[2 * index + 1] = digits[byte & 0x0f];
+  }
+  ssidHex[2 * length] = '\0';
+  request.addHeader("X-Sticky-Wifi-Ssid-Hex", ssidHex);
+}
+
+bool fetchHomeAssistant(DashboardData &data, const NetworkSettings &network, bool solarHistory = false) {
   WiFiClient socket;
   HTTPClient request;
   if (!startHomeAssistantRequest(request, socket, kHaSnapshotPath)) return false;
   addBatteryHeader(request, data.stickyBatterySoc);
-  const int rssi = WiFi.RSSI();
-  if (rssi >= -127 && rssi < 0) request.addHeader("X-Sticky-Wifi-Rssi", String(rssi));
+  addWifiTelemetry(request, network);
   request.addHeader("Accept", "text/plain");
   request.addHeader("X-Sticky-Rooms", "1");
   request.addHeader("X-Sticky-Delta", "1");
@@ -375,7 +394,7 @@ PairResult pairHomeAssistant(Preferences &preferences, DashboardData &data, cons
   if (preferences.putBytes(kHaConfigKey, &candidate, sizeof(candidate)) != sizeof(candidate)) return PairResult::SaveFailed;
   homeAssistant = candidate;
   clearHomeAssistantReadings(data);
-  data.sampleFeedOnline = fetchHomeAssistant(data);
+  data.sampleFeedOnline = fetchHomeAssistant(data, config);
   return PairResult::Paired;
 }
 
@@ -520,7 +539,7 @@ SetupResult pollSetup(Preferences &preferences, DashboardData &data, FetchContex
     return SetupResult::JoinFailed;
   }
   const int rssi = WiFi.RSSI();
-  const bool online = data.homeAssistant ? fetchHomeAssistant(data) : fetchOrDiscover(submitted, data, context);
+  const bool online = data.homeAssistant ? fetchHomeAssistant(data, submitted) : fetchOrDiscover(submitted, data, context);
   const bool saved = preferences.putBytes(kConfigKey, &submitted, sizeof(submitted)) == sizeof(submitted);
   if (saved) {
     config = submitted;
@@ -577,7 +596,7 @@ HomeActionResult pollHomeControl(DashboardData &data, uint64_t id, HomeVerb verb
   data.wifiRssi = WiFi.RSSI();
   rememberAccessPoint(data.wifiRssi);
   const auto result = sendHomeControl(id, verb);
-  data.sampleFeedOnline = fetchHomeAssistant(data);
+  data.sampleFeedOnline = fetchHomeAssistant(data, config);
   stop();
   return result;
 }
@@ -605,7 +624,8 @@ bool pollSync(Preferences &preferences, DashboardData &data, FetchContext contex
     rememberAccessPoint(data.wifiRssi);
     char previousUrl[sizeof(config.sampleUrl)];
     strlcpy(previousUrl, config.sampleUrl, sizeof(previousUrl));
-    data.sampleFeedOnline = data.homeAssistant ? fetchHomeAssistant(data, context.solarHistory) : fetchOrDiscover(config, data, context);
+    data.sampleFeedOnline = data.homeAssistant ? fetchHomeAssistant(data, config, context.solarHistory)
+                                             : fetchOrDiscover(config, data, context);
     finishNetworkTiming(data.sampleFeedOnline ? SyncResult::Ok : SyncResult::FetchFailed,
                         joined - syncStarted, millis() - joined, context);
     if (strcmp(previousUrl, config.sampleUrl) != 0) preferences.putBytes(kConfigKey, &config, sizeof(config));

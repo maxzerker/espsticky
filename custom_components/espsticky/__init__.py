@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 import hashlib
+from ipaddress import AddressValueError, IPv4Address
 import re
 import secrets
 from time import monotonic
@@ -27,7 +28,7 @@ DOMAIN = "espsticky"
 PLATFORMS = (Platform.SENSOR,)
 DEVICE_PAIRED = f"{DOMAIN}.{{entry_id}}.paired"
 TELEMETRY_UPDATED = f"{DOMAIN}.{{entry_id}}.{{device_id}}.telemetry"
-TELEMETRY_HEADERS = (
+NUMERIC_TELEMETRY_HEADERS = (
     ("X-Sticky-Battery-Percent", "battery_level", 0, 100),
     ("X-Sticky-Wifi-Rssi", "wifi_rssi", -127, -1),
 )
@@ -135,10 +136,22 @@ class Bridge:
     def async_record_contact(self, hass, device, headers):
         latest = self.telemetry.setdefault(device, {})
         latest["last_contact"] = dt_util.utcnow()
-        for header, key, minimum, maximum in TELEMETRY_HEADERS:
+        for header, key, minimum, maximum in NUMERIC_TELEMETRY_HEADERS:
             raw = headers.get(header, "")
             if re.fullmatch(r"-?[0-9]{1,3}", raw) and minimum <= (value := int(raw)) <= maximum:
                 latest[key] = value
+        ssid_hex = headers.get("X-Sticky-Wifi-Ssid-Hex", "")
+        if re.fullmatch(r"(?:[0-9a-fA-F]{2}){1,32}", ssid_hex):
+            ssid = bytes.fromhex(ssid_hex).decode("utf-8", errors="replace")
+            latest["wifi_ssid"] = "".join(char if char.isprintable() else "\ufffd" for char in ssid)
+        if raw_ip := headers.get("X-Sticky-Ip-Address"):
+            try:
+                address = IPv4Address(raw_ip)
+            except AddressValueError:
+                pass
+            else:
+                if not address.is_unspecified:
+                    latest["ip_address"] = str(address)
         async_dispatcher_send(hass, TELEMETRY_UPDATED.format(entry_id=self.entry.entry_id, device_id=device))
 
     async def readings(self, hass, _webhook_id, request):

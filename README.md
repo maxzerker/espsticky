@@ -21,7 +21,7 @@ Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assis
 
 In Fast mode on battery, each scheduled wake checks for updates with a single request. ESPSticky sends changed readings, rooms, or Solar history sections. When none changed, the reply has no body. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
 
-Open a paired Sticky under **Settings → Devices & services → ESPSticky** to see **Battery level**, **Wi-Fi RSSI**, and **Last contact**. Battery level is the Sticky's own charge. The Sticky reports it and Wi-Fi signal with its regular sync. Home Assistant records the time of each authenticated sync, including when the dashboard has no changes. Battery level and Wi-Fi RSSI populate after the firmware update.
+Open a paired Sticky under **Settings → Devices & services → ESPSticky** to see **Battery level**, **Wi-Fi RSSI**, **Wi-Fi SSID**, **IP address**, and **Last contact**. The Sticky reports its own battery and network details with each regular sync. Home Assistant keeps the latest reported values while the display sleeps and records the time of each authenticated sync, including when the dashboard has no changes. Use firmware with SSID and IP reporting to populate the two network sensors.
 
 ## Solar history
 
