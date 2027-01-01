@@ -4,25 +4,22 @@ from time import monotonic
 
 import probatio
 import voluptuous as vol
-from homeassistant import config_entries
+from homeassistant import config_entries, data_entry_flow
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import area_registry, device_registry, entity_registry, selector
 
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
-from .snapshot import ENTITY_DOMAINS, ENTITY_UNITS, snapshot
+from .snapshot import ENTITY_DOMAINS, ENTITY_UNITS, GRID_POWER_SOURCE, MAPPING_CATEGORIES, snapshot
 
-MAPPING_CATEGORIES = {
-    "solar_load": ("solar_power", "solar_today_energy", "total_load_power", "load_today_energy",
-                   "main_load_power", "backup_load_power"),
-    "grid": ("grid_power", "grid_positive_import", "grid_import_power", "grid_export_power", "export_today_energy"),
-    "battery": ("battery_soc", "battery_power", "battery_positive_discharge", "battery_charge_power",
-                "battery_discharge_power"),
-    "weather": ("weather",),
-    "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
-}
 UNMAPPED = "unmapped"
+GRID_FIELDS = {
+    "grid_power": ("signed", "combined"),
+    "grid_positive_import": ("signed", "combined"),
+    "grid_import_power": ("separate", "combined"),
+    "grid_export_power": ("separate", "combined"),
+}
 
 
 def recent_reading(state):
@@ -78,9 +75,30 @@ class ReadingPicker(selector.EntitySelector):
         return value
 
 
+def grid_source_field(current, visible):
+    source = current.get(GRID_POWER_SOURCE)
+    if source is None:
+        source = "signed"
+        if current.get("grid_import_power") or current.get("grid_export_power"):
+            source = "combined" if current.get("grid_power") else "separate"
+    options = [
+        {"value": "signed", "label": "One signed power sensor"},
+        {"value": "separate", "label": "Separate import and export sensors"},
+    ]
+    if source == "combined":
+        options.append({"value": "combined", "label": "Keep existing combined mapping"})
+    return (data_entry_flow.Optional(GRID_POWER_SOURCE, default=source, visible=visible), selector.SelectSelector(
+        selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.LIST, options=options)
+    ))
+
+
 def mapping_schema(hass, current):
-    fields = {}
     option_groups = {}
+    conditions = {key: [{"field": f"{category}_enabled", "value": True}]
+                  for category, keys in MAPPING_CATEGORIES.items() for key in keys}
+    for key, modes in GRID_FIELDS.items():
+        conditions[key].append({"field": GRID_POWER_SOURCE, "operator": "in", "value": list(modes)})
+    fields = {GRID_POWER_SOURCE: grid_source_field(current, conditions[GRID_POWER_SOURCE])}
     for key, domains in ENTITY_DOMAINS.items():
         units = ENTITY_UNITS.get(key)
         group = (tuple(domains), tuple(units or ()))
@@ -97,15 +115,20 @@ def mapping_schema(hass, current):
         if selected and not any(option["id"] == selected for option in options):
             options = [mapping_option(hass, selected), *options]
         fields[key] = (
-            probatio.Optional(key, description={"suggested_value": selected} if selected else {}),
+            data_entry_flow.Optional(key, visible=conditions[key],
+                                     description={"suggested_value": selected} if selected else {}),
             ReadingPicker(options),
         )
     for key in ("grid_positive_import", "battery_positive_discharge"):
-        fields[key] = (probatio.Optional(key, default=current.get(key, False)), selector.BooleanSelector())
-    return probatio.Schema({
-        probatio.Optional(category): section(probatio.Schema(dict(fields[key] for key in keys)), {"collapsed": True})
-        for category, keys in MAPPING_CATEGORIES.items()
-    })
+        fields[key] = (data_entry_flow.Optional(key, default=current.get(key, False), visible=conditions[key]),
+                       selector.BooleanSelector())
+    categories = {}
+    for category, keys in MAPPING_CATEGORIES.items():
+        enabled = f"{category}_enabled"
+        category_fields = {probatio.Optional(enabled, default=current.get(enabled, True)): selector.BooleanSelector()}
+        category_fields.update(fields[key] for key in keys)
+        categories[probatio.Optional(category)] = section(probatio.Schema(category_fields), {"collapsed": True})
+    return probatio.Schema(categories)
 
 
 def update_mapping(current, changes):

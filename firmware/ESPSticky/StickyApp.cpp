@@ -505,7 +505,8 @@ bool useNetworkSamples() {
 }
 
 bool showingSolarHistory() {
-  return view.page == Page::Solar && view.solarView == SolarView::Today;
+  return view.page == Page::Solar && view.solarView == SolarView::Today &&
+         (data.historyEnabled(History::Production) || data.historyEnabled(History::Export));
 }
 
 void closeHomeAssistantPair() {
@@ -518,6 +519,10 @@ void closeHomeAssistantPair() {
 }
 
 void refreshHomeSelection() {
+  if (view.modal == Modal::Outlook && !data.weatherAvailable()) {
+    view.modal = Modal::None;
+    view.focused = -1;
+  }
   const auto *room = data.homeTiles.room(view.homeRoom);
   if (!room && data.homeAssistant && !data.sampleFeedOnline) return;
   if (!room || room->id != view.homeRoom) {
@@ -1157,6 +1162,7 @@ void activate(TouchTarget pressed) {
       view.history = static_cast<History>(pressed.value);
       break;
     case Action::Outlook:
+      if (!data.weatherAvailable()) return;
       view.modal = Modal::Outlook;
       break;
     case Action::Close:

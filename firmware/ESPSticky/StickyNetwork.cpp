@@ -296,6 +296,7 @@ bool fetchHomeAssistant(DashboardData &data, bool solarHistory = false) {
   request.addHeader("Accept", "text/plain");
   request.addHeader("X-Sticky-Rooms", "1");
   request.addHeader("X-Sticky-Delta", "1");
+  request.addHeader("X-Sticky-Categories", "1");
   if (solarHistory) request.addHeader("X-Sticky-Solar-History", "1");
   auto addRevision = [&](const char *header, uint64_t revision) {
     if (!revision) return;

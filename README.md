@@ -29,6 +29,10 @@ Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPS
 
 In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. Search by entity name or ID in the Home Assistant picker. Each result shows the reading and unit from when you opened the form, with the area and device when available.
 
+In **Grid**, choose **One signed power sensor** or **Separate import and export sensors**. The sign toggle applies to the signed sensor. The **Grid energy exported today** field is available for either source.
+
+Each mapping category can be disabled and re-enabled with its sensor selections saved. Enabled readings that are unavailable show `--`. When weather is unavailable, the Solar card uses its neutral background and shows **Weather unavailable**. Disabling Weather hides the weather label, icon, and outlook.
+
 ## Home rooms and tiles
 
 In Home Assistant, open **Settings → Devices & services → ESPSticky → Configure → Rooms, sensors and controls**. Add an Area and select the entities to show. The picker includes entities assigned directly to the Area and entities that inherit the Area from their device. Enable **Show entities from all areas** when selecting a room to include unassigned helpers or devices from other areas.

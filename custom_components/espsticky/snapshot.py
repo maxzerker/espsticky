@@ -6,6 +6,18 @@ POWER = {"W": 1, "kW": 1000}
 ENERGY = {"Wh": 0.001, "kWh": 1}
 CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
+GRID_POWER_SOURCE = "grid_power_source"
+# In wire order, with each category represented by one bit.
+MAPPING_CATEGORIES = {
+    "solar_load": ("solar_power", "solar_today_energy", "total_load_power", "load_today_energy",
+                   "main_load_power", "backup_load_power"),
+    "grid": (GRID_POWER_SOURCE, "grid_power", "grid_positive_import", "grid_import_power", "grid_export_power",
+             "export_today_energy"),
+    "battery": ("battery_soc", "battery_power", "battery_positive_discharge", "battery_charge_power",
+                "battery_discharge_power"),
+    "weather": ("weather",),
+    "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
+}
 WIRE_FIELDS = (
     "solar_w", "total_load_w", "main_load_w", "backup_load_w", "grid_w",
     "grid_import_w", "grid_export_w", "battery_soc_pct", "battery_w", "weather_condition",
@@ -74,8 +86,33 @@ def power_series(get_power, positive_import):
     return solar, total, exported
 
 
+def active_grid_mapping(mapping):
+    """Ignore inactive alternatives without discarding the user's selected entities."""
+    source = mapping.get(GRID_POWER_SOURCE)
+    if source == "signed":
+        return {**mapping, "grid_import_power": None, "grid_export_power": None}
+    if source == "separate":
+        return {**mapping, "grid_power": None, "grid_positive_import": False}
+    return mapping
+
+
+def enabled_categories(mapping):
+    return sum(1 << index for index, name in enumerate(MAPPING_CATEGORIES) if mapping.get(f"{name}_enabled", True))
+
+
+def active_mapping(mapping):
+    disabled = {
+        key for name, keys in MAPPING_CATEGORIES.items() if not mapping.get(f"{name}_enabled", True) for key in keys
+    }
+    if disabled:
+        mapping = {key: value for key, value in mapping.items() if key not in disabled}
+    return active_grid_mapping(mapping)
+
+
 def snapshot(states, mapping):
     """Read the current states without invoking any device actions."""
+    mapping = active_mapping(mapping)
+
     def source(key):
         entity_id = mapping.get(key)
         state = states.get(entity_id) if entity_id else None

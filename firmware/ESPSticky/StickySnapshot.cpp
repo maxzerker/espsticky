@@ -126,6 +126,7 @@ void resetReadings(DashboardData &data) {
   data.homeBatterySoc = data.haEvCharging = -1;
   data.haEvStatus[0] = data.haEvMode[0] = data.haWeather[0] = '\0';
   data.haWeatherIcon = false;
+  data.haCategories = kAllMappingCategories;
 }
 
 bool parseReadingsSection(char *&body, DashboardData &result) {
@@ -138,7 +139,21 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
     body = newline + 1;
   }
   if (strcmp(fields[0], "1") != 0) return false;
+  const auto previousCategories = result.haCategories;
   resetReadings(result);
+  constexpr char categoriesTag[] = "categories\t";
+  if (strncmp(body, categoriesTag, sizeof(categoriesTag) - 1) == 0) {
+    const char *line = takeField(body, '\n');
+    int active = 0;
+    if (!line || !readCount(line + sizeof(categoriesTag) - 1, kAllMappingCategories, active)) return false;
+    result.haCategories = active;
+  }
+  constexpr uint8_t historyFlags = static_cast<uint8_t>(MappingCategory::SolarLoad) | static_cast<uint8_t>(MappingCategory::Grid);
+  if (((previousCategories ^ result.haCategories) & historyFlags) != 0) {
+    result.solarDay.slots = 0;
+    result.solarDay.date = 0;
+    result.haSolarRevision = 0;
+  }
   struct Quantity { int field; int *target; float scale; };
   const Quantity quantities[] = {
       {1, &result.solarWatts, 1}, {2, &result.haTotalLoad, 1}, {3, &result.homeWatts, 1},

@@ -10,7 +10,7 @@ from math import ceil
 
 from homeassistant.util import dt as dt_util
 
-from .snapshot import POWER, power_series, state_quantity
+from .snapshot import POWER, active_mapping, power_series, state_quantity
 
 _LOGGER = getLogger(__name__)
 BIN_SECONDS = 15 * 60
@@ -121,6 +121,7 @@ class SolarHistory:
         self._wire = ""
 
     async def async_read(self, hass, mapping):
+        mapping = active_mapping(mapping)
         now = dt_util.now()
         day = local_day(now)
         minute = int(now.timestamp() // 60)

@@ -8,6 +8,7 @@
           "solar_load": {
             "name": "Solar & Load",
             "data": {
+              "solar_load_enabled": "Enable solar and load readings",
               "solar_power": "Solar production power",
               "solar_today_energy": "Solar energy produced today",
               "total_load_power": "Total household load power",
@@ -18,17 +19,24 @@
           },
           "grid": {
             "name": "Grid",
+            "description": "Choose how your meter reports grid power. The daily export total is a separate energy reading.",
             "data": {
+              "grid_enabled": "Enable grid readings",
+              "grid_power_source": "Grid power source",
               "grid_power": "Signed grid power",
               "grid_positive_import": "Positive signed grid power means import",
               "grid_import_power": "Grid import power",
               "grid_export_power": "Grid export power",
               "export_today_energy": "Grid energy exported today"
+            },
+            "data_description": {
+              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid."
             }
           },
           "battery": {
             "name": "Home Battery",
             "data": {
+              "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
@@ -39,12 +47,14 @@
           "weather": {
             "name": "Weather",
             "data": {
+              "weather_enabled": "Enable weather",
               "weather": "Current weather"
             }
           },
           "ev_charger": {
             "name": "EV Charger",
             "data": {
+              "ev_charger_enabled": "Enable EV charger readings",
               "ev_power": "EV charging power",
               "ev_status": "EV charger status",
               "ev_charging": "EV currently charging",
@@ -117,6 +127,7 @@
           "solar_load": {
             "name": "Solar & Load",
             "data": {
+              "solar_load_enabled": "Enable solar and load readings",
               "solar_power": "Solar production power",
               "solar_today_energy": "Solar energy produced today",
               "total_load_power": "Total household load power",
@@ -127,17 +138,24 @@
           },
           "grid": {
             "name": "Grid",
+            "description": "Choose how your meter reports grid power. The daily export total is a separate energy reading.",
             "data": {
+              "grid_enabled": "Enable grid readings",
+              "grid_power_source": "Grid power source",
               "grid_power": "Signed grid power",
               "grid_positive_import": "Positive signed grid power means import",
               "grid_import_power": "Grid import power",
               "grid_export_power": "Grid export power",
               "export_today_energy": "Grid energy exported today"
+            },
+            "data_description": {
+              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid."
             }
           },
           "battery": {
             "name": "Home Battery",
             "data": {
+              "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
@@ -148,12 +166,14 @@
           "weather": {
             "name": "Weather",
             "data": {
+              "weather_enabled": "Enable weather",
               "weather": "Current weather"
             }
           },
           "ev_charger": {
             "name": "EV Charger",
             "data": {
+              "ev_charger_enabled": "Enable EV charger readings",
               "ev_power": "EV charging power",
               "ev_status": "EV charger status",
               "ev_charging": "EV currently charging",

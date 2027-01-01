@@ -11,6 +11,8 @@ enum class Rotation : uint8_t { Degrees0, Degrees90, Degrees180, Degrees270, Aut
 enum class DisplayMode : uint8_t { Monochrome, Fast, Gray4 };
 enum class StandbyWake : uint8_t { Off, Motion, DoubleTap, Count };
 enum class Weather : uint8_t { Sunny, PartlyCloudy, Cloudy, LightRain, Rain, Thunder, Fog, Snow, Count };
+enum class MappingCategory : uint8_t { SolarLoad = 1, Grid = 2, Battery = 4, Weather = 8, Ev = 16 };
+constexpr uint8_t kAllMappingCategories = 31;
 
 struct WeatherDetail {
   const char *name;
@@ -132,6 +134,7 @@ struct DashboardData {
   bool homeAssistant = false;
   bool haRoomSupport = false;
   bool haWeatherIcon = false;
+  uint8_t haCategories = kAllMappingCategories;
   int haTotalLoad = kUnavailableReading;
   int haGrid = kUnavailableReading;
   int haImport = kUnavailableReading;
@@ -148,6 +151,16 @@ struct DashboardData {
   HomeTiles homeTiles;
   SolarDay solarDay;
 
+  bool categoryEnabled(MappingCategory category) const {
+    return !homeAssistant || (haCategories & static_cast<uint8_t>(category)) != 0;
+  }
+  bool weatherAvailable() const {
+    return categoryEnabled(MappingCategory::Weather) && (!homeAssistant || haWeather[0]);
+  }
+  bool historyEnabled(History history) const {
+    return categoryEnabled(history == History::Export ? MappingCategory::Grid : MappingCategory::SolarLoad);
+  }
+
   int chargerAmps() const {
     if (!evCharging) return 0;
     const int requested = evRequestAmps < evLimit ? evRequestAmps : evLimit;
@@ -161,8 +174,12 @@ struct DashboardData {
   int loadWatts() const { return homeAssistant ? haTotalLoad : homeWatts + backupWatts + chargerWatts(); }
   int gridWatts() const { return homeAssistant ? haGrid : solarWatts - loadWatts() - batteryWatts; }
   const char *chargerStatus() const {
-    if (homeAssistant) return haEvStatus[0] ? haEvStatus : haEvCharging < 0 ? "Unavailable" :
-                              haEvCharging ? "Charging" : "Not charging";
+    if (homeAssistant) {
+      if (haEvStatus[0]) return haEvStatus;
+      if (haEvCharging >= 0) return haEvCharging ? "Charging" : "Not charging";
+      if (haEvPower != kUnavailableReading) return haEvPower > 0 ? "Charging" : "Idle";
+      return "Unavailable";
+    }
     if (!evCharging) return "Stopped";
     return chargerAmps() ? "Charging" : "Waiting for surplus";
   }

@@ -17,7 +17,7 @@ from homeassistant.helpers import device_registry
 from homeassistant.helpers.storage import Store
 
 from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
-from .snapshot import encode_snapshot, snapshot
+from .snapshot import enabled_categories, encode_snapshot, snapshot
 from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
@@ -117,7 +117,10 @@ class Bridge:
         mapping = current_mapping(self.entry)
         values = snapshot(hass.states, mapping)
         if request.headers.get("Accept") == "text/plain":
-            sections = [("readings", encode_snapshot(values))]
+            readings = encode_snapshot(values)
+            if request.headers.get("X-Sticky-Categories") == "1":
+                readings += f"categories\t{enabled_categories(mapping)}\n"
+            sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, configured_rooms(self.entry))))
             if request.headers.get("X-Sticky-Solar-History") == "1":
