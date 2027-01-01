@@ -6,6 +6,7 @@
 enum class Page : uint8_t { Home, Solar, Ev, Settings };
 enum class SettingsPage : uint8_t { Device, More };
 enum class SolarView : uint8_t { Flow, Today };
+enum class HomePowerMode : uint8_t { Auto, Solar, Grid, Count };
 enum class History : uint8_t { Production, Load, Export };
 enum class Rotation : uint8_t { Degrees0, Degrees90, Degrees180, Degrees270, Auto };
 enum class DisplayMode : uint8_t { Monochrome, Fast, Gray4 };
@@ -124,7 +125,12 @@ struct DashboardData {
   bool sampleBackupEnabled = true;
   int producedTenths = 363;
   int loadTenths = 292;
+  int importTenths = 82;
   int exportTenths = 58;
+  int batteryChargeTenths = 86;
+  int batteryDischargeTenths = 34;
+  int gridVoltageTenths = 2314;
+  int gridFrequencyTenths = 500;
   int evSessionTenths = 74;
   bool evCharging = true;
   bool evPvSurplus = false;
@@ -209,12 +215,13 @@ struct Settings {
   uint16_t standbySeconds = kDefaultStandbySeconds;
   StandbyWake standbyWake = StandbyWake::Off;
   DisplayMode displayMode = DisplayMode::Fast;
+  HomePowerMode homePowerMode = HomePowerMode::Auto;
   bool touchBeep = false;
   bool wakeChime = false;
   bool sleepChime = true;
 };
 
-enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant, HomeRooms, HomeAction };
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant, HomeRooms, HomeAction, HomePower };
 
 struct HomeAssistantPairView {
   char code[7] = {};

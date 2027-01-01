@@ -22,7 +22,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
-from .snapshot import enabled_categories, encode_snapshot, snapshot
+from .snapshot import POWER_DETAIL_FIELDS, enabled_categories, encode_snapshot, snapshot
 from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
@@ -200,6 +200,14 @@ class Bridge:
             readings = encode_snapshot(values)
             if request.headers.get("X-Sticky-Categories") == "1":
                 readings += f"categories\t{enabled_categories(mapping)}\n"
+            if request.headers.get("X-Sticky-Grid-Import-Today") == "1":
+                imported_today = values["import_today_kwh"]
+                energy = "" if imported_today is None else f"{imported_today:.3f}"
+                readings += f"import_today\t{energy}\n"
+            if request.headers.get("X-Sticky-Power-Details") == "1":
+                details = (values[key] for key in POWER_DETAIL_FIELDS)
+                fields = "\t".join("" if value is None else f"{value:.3f}" for value in details)
+                readings += f"power_details\t{fields}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, rooms)))

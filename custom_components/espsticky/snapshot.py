@@ -4,6 +4,8 @@ from math import isfinite
 
 POWER = {"W": 1, "kW": 1000}
 ENERGY = {"Wh": 0.001, "kWh": 1}
+VOLTAGE = {"mV": 0.001, "V": 1, "kV": 1000}
+FREQUENCY = {"Hz": 1, "kHz": 1000}
 CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
 GRID_POWER_SOURCE = "grid_power_source"
@@ -18,9 +20,10 @@ MAPPING_CATEGORIES = {
     "solar_load": ("solar_power", "solar_today_energy", "total_load_power", "load_today_energy",
                    "main_load_power", "backup_load_power"),
     "grid": (GRID_POWER_SOURCE, "grid_power", "grid_positive_import", "grid_import_power", "grid_export_power",
-             "export_today_energy"),
+             "import_today_energy", "export_today_energy", "grid_voltage", "grid_frequency"),
     "battery": ("battery_soc", BATTERY_POWER_SOURCE, "battery_power", "battery_positive_discharge",
-                "battery_charge_power", "battery_discharge_power"),
+                "battery_charge_power", "battery_discharge_power", "battery_charge_today_energy",
+                "battery_discharge_today_energy"),
     "weather": ("weather",),
     "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
 }
@@ -30,6 +33,7 @@ WIRE_FIELDS = (
     "ev_power_w", "ev_status", "ev_charging", "ev_mode", "ev_current_limit_a",
     "ev_session_kwh", "solar_today_kwh", "load_today_kwh", "export_today_kwh",
 )
+POWER_DETAIL_FIELDS = ("battery_charge_today_kwh", "battery_discharge_today_kwh", "grid_voltage_v", "grid_frequency_hz")
 ENTITY_DOMAINS = {
     "solar_power": ["sensor"],
     "total_load_power": ["sensor"],
@@ -38,10 +42,14 @@ ENTITY_DOMAINS = {
     "grid_power": ["sensor"],
     "grid_import_power": ["sensor"],
     "grid_export_power": ["sensor"],
+    "grid_voltage": ["sensor"],
+    "grid_frequency": ["sensor"],
     "battery_soc": ["sensor", "number"],
     "battery_power": ["sensor"],
     "battery_charge_power": ["sensor"],
     "battery_discharge_power": ["sensor"],
+    "battery_charge_today_energy": ["sensor"],
+    "battery_discharge_today_energy": ["sensor"],
     "weather": ["weather"],
     "ev_power": ["sensor"],
     "ev_status": ["sensor", "binary_sensor"],
@@ -51,13 +59,17 @@ ENTITY_DOMAINS = {
     "ev_session_energy": ["sensor"],
     "solar_today_energy": ["sensor"],
     "load_today_energy": ["sensor"],
+    "import_today_energy": ["sensor"],
     "export_today_energy": ["sensor"],
 }
 ENTITY_UNITS = {
     **dict.fromkeys(("solar_power", "total_load_power", "main_load_power", "backup_load_power", "grid_power",
                      "grid_import_power", "grid_export_power", "battery_power", "battery_charge_power",
                      "battery_discharge_power", "ev_power"), POWER),
-    **dict.fromkeys(("ev_session_energy", "solar_today_energy", "load_today_energy", "export_today_energy"), ENERGY),
+    **dict.fromkeys(("ev_session_energy", "solar_today_energy", "load_today_energy", "import_today_energy",
+                     "export_today_energy", "battery_charge_today_energy", "battery_discharge_today_energy"), ENERGY),
+    "grid_voltage": VOLTAGE,
+    "grid_frequency": FREQUENCY,
     "ev_current_limit": CURRENT,
     "battery_soc": SOC,
 }
@@ -161,8 +173,12 @@ def snapshot(states, mapping):
         "grid_w": grid,
         "grid_import_w": imported,
         "grid_export_w": exported,
+        "grid_voltage_v": quantity("grid_voltage", VOLTAGE, non_negative=True),
+        "grid_frequency_hz": quantity("grid_frequency", FREQUENCY, non_negative=True),
         "battery_soc_pct": quantity("battery_soc", SOC, limit=100, non_negative=True),
         "battery_w": battery,
+        "battery_charge_today_kwh": quantity("battery_charge_today_energy", ENERGY, non_negative=True),
+        "battery_discharge_today_kwh": quantity("battery_discharge_today_energy", ENERGY, non_negative=True),
         "weather_condition": text("weather"),
         "ev_power_w": ev,
         "ev_status": text("ev_status"),
@@ -172,6 +188,7 @@ def snapshot(states, mapping):
         "ev_session_kwh": quantity("ev_session_energy", ENERGY, non_negative=True),
         "solar_today_kwh": quantity("solar_today_energy", ENERGY, non_negative=True),
         "load_today_kwh": quantity("load_today_energy", ENERGY, non_negative=True),
+        "import_today_kwh": quantity("import_today_energy", ENERGY, non_negative=True),
         "export_today_kwh": quantity("export_today_energy", ENERGY, non_negative=True),
     }
 

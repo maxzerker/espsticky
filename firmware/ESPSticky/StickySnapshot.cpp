@@ -22,6 +22,19 @@ bool readCount(const char *text, int maximum, int &value) {
   return true;
 }
 
+bool readQuantity(const char *field, float scale, int &target) {
+  if (!*field) return true;
+  char *end = nullptr;
+  const float value = strtof(field, &end);
+  if (end == field || *end || !isfinite(value) || fabsf(value) > 3000000) return false;
+  target = lroundf(value * scale);
+  return true;
+}
+
+bool readNonNegativeTenths(const char *field, int &target) {
+  return field && (!*field || (*field >= '0' && *field <= '9' && readQuantity(field, 10, target)));
+}
+
 bool readIdentifier(const char *text, uint64_t &value) {
   value = parseHomeAssistantIdentifier(text);
   return value != 0;
@@ -119,7 +132,8 @@ bool parseSolarDay(char *&body, SolarDay &day) {
 }
 void resetReadings(DashboardData &data) {
   data.solarWatts = data.homeWatts = data.backupWatts = data.batteryWatts = kUnavailableReading;
-  data.producedTenths = data.loadTenths = data.exportTenths = data.evSessionTenths = kUnavailableReading;
+  data.producedTenths = data.loadTenths = data.importTenths = data.exportTenths = data.evSessionTenths = kUnavailableReading;
+  data.batteryChargeTenths = data.batteryDischargeTenths = data.gridVoltageTenths = data.gridFrequencyTenths = kUnavailableReading;
   data.haGrid = data.haTotalLoad = data.haImport = data.haExport = kUnavailableReading;
   data.haEvPower = data.haEvCurrentTenths = kUnavailableReading;
   data.homeBatterySoc = data.haEvCharging = -1;
@@ -147,6 +161,21 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
     if (!line || !readCount(line + sizeof(categoriesTag) - 1, kAllMappingCategories, active)) return false;
     result.haCategories = active;
   }
+  constexpr char importTodayTag[] = "import_today\t";
+  if (strncmp(body, importTodayTag, sizeof(importTodayTag) - 1) == 0) {
+    const char *line = takeField(body, '\n');
+    if (!line || !readNonNegativeTenths(line + sizeof(importTodayTag) - 1, result.importTenths)) return false;
+  }
+  constexpr char powerDetailsTag[] = "power_details\t";
+  if (strncmp(body, powerDetailsTag, sizeof(powerDetailsTag) - 1) == 0) {
+    char *line = takeField(body, '\n');
+    if (!line) return false;
+    char *value = line + sizeof(powerDetailsTag) - 1;
+    if (!readNonNegativeTenths(takeField(value, '\t'), result.batteryChargeTenths) ||
+        !readNonNegativeTenths(takeField(value, '\t'), result.batteryDischargeTenths) ||
+        !readNonNegativeTenths(takeField(value, '\t'), result.gridVoltageTenths) ||
+        !readNonNegativeTenths(value, result.gridFrequencyTenths)) return false;
+  }
   constexpr uint8_t historyFlags = static_cast<uint8_t>(MappingCategory::SolarLoad) | static_cast<uint8_t>(MappingCategory::Grid);
   if (((previousCategories ^ result.haCategories) & historyFlags) != 0) {
     result.solarDay.slots = 0;
@@ -162,12 +191,7 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
       {17, &result.producedTenths, 10}, {18, &result.loadTenths, 10}, {19, &result.exportTenths, 10},
   };
   for (const auto &quantity : quantities) {
-    const char *field = fields[quantity.field];
-    if (!*field) continue;
-    char *end = nullptr;
-    const float value = strtof(field, &end);
-    if (end == field || *end || !isfinite(value) || fabsf(value) > 3000000) return false;
-    *quantity.target = lroundf(value * quantity.scale);
+    if (!readQuantity(fields[quantity.field], quantity.scale, *quantity.target)) return false;
   }
   if (result.homeBatterySoc < -1 || result.homeBatterySoc > 100) return false;
   if (*fields[13]) {

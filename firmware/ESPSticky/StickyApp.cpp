@@ -544,7 +544,9 @@ void closeHomeAssistantPair() {
 }
 
 void refreshHomeSelection() {
-  if (view.modal == Modal::Outlook && !data.weatherAvailable()) {
+  const bool powerChoiceAvailable = data.categoryEnabled(MappingCategory::SolarLoad) && data.categoryEnabled(MappingCategory::Grid);
+  if ((view.modal == Modal::Outlook && !data.weatherAvailable()) ||
+      (view.modal == Modal::HomePower && !powerChoiceAvailable)) {
     view.modal = Modal::None;
     view.focused = -1;
   }
@@ -1070,6 +1072,8 @@ void loadSettings() {
   const auto previousMode = preferences.getBool("grayscale", true) ? DisplayMode::Fast : DisplayMode::Monochrome;
   const uint8_t mode = preferences.getUChar("displayMode", static_cast<uint8_t>(previousMode));
   if (mode <= static_cast<uint8_t>(DisplayMode::Gray4)) settings.displayMode = static_cast<DisplayMode>(mode);
+  const uint8_t homePower = preferences.getUChar("homePower", static_cast<uint8_t>(HomePowerMode::Auto));
+  if (homePower < static_cast<uint8_t>(HomePowerMode::Count)) settings.homePowerMode = static_cast<HomePowerMode>(homePower);
   const int16_t offset = preferences.getShort("rtcOffset", 0);
   if (offset >= -14 * 60 && offset <= 14 * 60) rtcOffsetMinutes = offset;
 }
@@ -1161,6 +1165,18 @@ void activate(TouchTarget pressed) {
     case Action::SettingsPage:
       selectSettingsPage(static_cast<SettingsPage>(pressed.value));
       return;
+    case Action::EditHomePower:
+      if (view.page != Page::Home || view.modal != Modal::None) return;
+      view.modal = Modal::HomePower;
+      break;
+    case Action::HomePower:
+      if (view.modal != Modal::HomePower || pressed.value >= static_cast<uint8_t>(HomePowerMode::Count)) return;
+      if (settings.homePowerMode != static_cast<HomePowerMode>(pressed.value)) {
+        settings.homePowerMode = static_cast<HomePowerMode>(pressed.value);
+        if (settingsReady) preferences.putUChar("homePower", pressed.value);
+      }
+      view.modal = Modal::None;
+      break;
     case Action::HomeRooms:
       if (view.page != Page::Home || view.modal != Modal::None || !data.homeTiles.roomCount) return;
       view.modal = Modal::HomeRooms;
@@ -1749,7 +1765,7 @@ bool flushPendingPaint(bool standbyRefresh = false) {
 void sleepAutomatically(bool afterTimerSync = false) {
   if (!autoStandbyOnBattery() || buttonHeld() || standbyButtonPressed || gesture.down || !previousMonoValid ||
       view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant || StickyNetwork::syncActive()) return;
-  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms) {
+  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms || view.modal == Modal::HomePower) {
     if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) return;
     view.modal = Modal::None;
     view.focused = -1;

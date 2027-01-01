@@ -27,7 +27,7 @@ enum class Action : uint8_t {
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
   WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake,
   HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel, HomeRooms, HomeRoom, HomeFilter,
-  HomePage, HomeControl, ConfirmHomeControl, RetryHomeAssistant
+  HomePage, HomeControl, ConfirmHomeControl, RetryHomeAssistant, EditHomePower, HomePower
 };
 
 struct TouchTarget {
@@ -81,7 +81,8 @@ class DashboardUi {
   void homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper);
   void header(const DashboardData &data, bool sleeping);
   void navigation(Page page);
-  void home(const DashboardData &data, const ViewState &view);
+  void home(const DashboardData &data, const ViewState &view, HomePowerMode mode);
+  void homePowerPicker(HomePowerMode mode);
   void homeRoomTiles(Box house, const DashboardData &data, const ViewState &view);
   void homeRoomPicker(const HomeTiles &tiles, uint64_t selected);
   void homeConfirmation(const DashboardData &data, const ViewState &view);

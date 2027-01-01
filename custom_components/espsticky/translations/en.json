@@ -19,7 +19,7 @@
           },
           "grid": {
             "name": "Grid",
-            "description": "Choose how your meter reports grid power. The daily export total is a separate energy reading.",
+            "description": "Choose how your meter reports grid power. Daily import and export totals are separate energy readings.",
             "data": {
               "grid_enabled": "Enable grid readings",
               "grid_power_source": "Grid power source",
@@ -27,15 +27,19 @@
               "grid_positive_import": "Positive signed grid power means import",
               "grid_import_power": "Grid import power",
               "grid_export_power": "Grid export power",
-              "export_today_energy": "Grid energy exported today"
+              "import_today_energy": "Grid energy imported today",
+              "export_today_energy": "Grid energy exported today",
+              "grid_voltage": "Grid voltage",
+              "grid_frequency": "Grid frequency"
             },
             "data_description": {
-              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid."
+              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid.",
+              "import_today_energy": "Choose a daily import sensor in Wh or kWh that resets at midnight."
             }
           },
           "battery": {
             "name": "Home Battery",
-            "description": "Choose how your inverter reports battery power. State of charge is a separate percentage reading.",
+            "description": "Choose how your inverter reports battery power. Map daily charge and discharge energy separately.",
             "data": {
               "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
@@ -43,7 +47,9 @@
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
               "battery_charge_power": "Battery charging power",
-              "battery_discharge_power": "Battery discharging power"
+              "battery_discharge_power": "Battery discharging power",
+              "battery_charge_today_energy": "Battery energy charged today",
+              "battery_discharge_today_energy": "Battery energy discharged today"
             },
             "data_description": {
               "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging."
@@ -155,7 +161,7 @@
           },
           "grid": {
             "name": "Grid",
-            "description": "Choose how your meter reports grid power. The daily export total is a separate energy reading.",
+            "description": "Choose how your meter reports grid power. Daily import and export totals are separate energy readings.",
             "data": {
               "grid_enabled": "Enable grid readings",
               "grid_power_source": "Grid power source",
@@ -163,15 +169,19 @@
               "grid_positive_import": "Positive signed grid power means import",
               "grid_import_power": "Grid import power",
               "grid_export_power": "Grid export power",
-              "export_today_energy": "Grid energy exported today"
+              "import_today_energy": "Grid energy imported today",
+              "export_today_energy": "Grid energy exported today",
+              "grid_voltage": "Grid voltage",
+              "grid_frequency": "Grid frequency"
             },
             "data_description": {
-              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid."
+              "grid_positive_import": "Turn this on when a positive reading means your home is drawing power from the grid.",
+              "import_today_energy": "Choose a daily import sensor in Wh or kWh that resets at midnight."
             }
           },
           "battery": {
             "name": "Home Battery",
-            "description": "Choose how your inverter reports battery power. State of charge is a separate percentage reading.",
+            "description": "Choose how your inverter reports battery power. Map daily charge and discharge energy separately.",
             "data": {
               "battery_enabled": "Enable home battery readings",
               "battery_soc": "Home battery state of charge",
@@ -179,7 +189,9 @@
               "battery_power": "Signed battery power",
               "battery_positive_discharge": "Positive signed battery power means discharge",
               "battery_charge_power": "Battery charging power",
-              "battery_discharge_power": "Battery discharging power"
+              "battery_discharge_power": "Battery discharging power",
+              "battery_charge_today_energy": "Battery energy charged today",
+              "battery_discharge_today_energy": "Battery energy discharged today"
             },
             "data_description": {
               "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging."
