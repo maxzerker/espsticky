@@ -4,6 +4,8 @@ from math import isfinite
 
 POWER = {"W": 1, "kW": 1000}
 ENERGY = {"Wh": 0.001, "kWh": 1}
+CURRENT = {"A": 1, "mA": 0.001}
+SOC = {"%": 1}
 WIRE_FIELDS = (
     "solar_w", "total_load_w", "main_load_w", "backup_load_w", "grid_w",
     "grid_import_w", "grid_export_w", "battery_soc_pct", "battery_w", "weather_condition",
@@ -33,6 +35,43 @@ ENTITY_DOMAINS = {
     "load_today_energy": ["sensor"],
     "export_today_energy": ["sensor"],
 }
+ENTITY_UNITS = {
+    **dict.fromkeys(("solar_power", "total_load_power", "main_load_power", "backup_load_power", "grid_power",
+                     "grid_import_power", "grid_export_power", "battery_power", "battery_charge_power",
+                     "battery_discharge_power", "ev_power"), POWER),
+    **dict.fromkeys(("ev_session_energy", "solar_today_energy", "load_today_energy", "export_today_energy"), ENERGY),
+    "ev_current_limit": CURRENT,
+    "battery_soc": SOC,
+}
+
+
+def state_quantity(state, units, *, limit=1_000_000, non_negative=False):
+    if state is None:
+        return None
+    factor = units.get(state.attributes.get("unit_of_measurement"))
+    if factor is None:
+        return None
+    try:
+        value = float(state.state) * factor
+    except (TypeError, ValueError):
+        return None
+    if isfinite(value) and abs(value) <= limit and (not non_negative or value >= 0):
+        return round(value, 3)
+    return None
+
+
+def power_series(get_power, positive_import):
+    """Use measured load and export when available, with the dashboard's fallback rules."""
+    solar = get_power("solar_power")
+    total = get_power("total_load_power")
+    if total is None:
+        branches = tuple(get_power(key) for key in ("main_load_power", "backup_load_power", "ev_power"))
+        if None not in branches:
+            total = sum(branches)
+    exported = get_power("grid_export_power")
+    if exported is None and (grid := get_power("grid_power")) is not None:
+        exported = max(0, -grid if positive_import else grid)
+    return solar, total, exported
 
 
 def snapshot(states, mapping):
@@ -43,38 +82,26 @@ def snapshot(states, mapping):
         return state if state and state.state not in ("unknown", "unavailable") else None
 
     def quantity(key, units, *, limit=1_000_000, non_negative=False):
-        state = source(key)
-        if state is None:
-            return None
-        factor = units.get(state.attributes.get("unit_of_measurement"))
-        if factor is None:
-            return None
-        try:
-            value = float(state.state) * factor
-        except (TypeError, ValueError):
-            return None
-        if isfinite(value) and abs(value) <= limit and (not non_negative or value >= 0):
-            return round(value, 3)
-        return None
+        return state_quantity(source(key), units, limit=limit, non_negative=non_negative)
 
     def text(key):
         state = source(key)
         return state.state if state is not None else None
 
-    total = quantity("total_load_power", POWER, non_negative=True)
     main = quantity("main_load_power", POWER, non_negative=True)
     backup = quantity("backup_load_power", POWER, non_negative=True)
     ev = quantity("ev_power", POWER, non_negative=True)
-    if total is None and all(value is not None for value in (main, backup, ev)):
-        total = main + backup + ev
-    grid = quantity("grid_power", POWER)
+    def watts(key):
+        return quantity(key, POWER, non_negative=key != "grid_power")
+
+    positive_import = mapping.get("grid_positive_import", False)
+    solar, total, exported = power_series(watts, positive_import)
+    grid = watts("grid_power")
     imported = quantity("grid_import_power", POWER, non_negative=True)
-    exported = quantity("grid_export_power", POWER, non_negative=True)
     if grid is not None:
-        if mapping.get("grid_positive_import"):
+        if positive_import:
             grid = -grid
         imported = max(0, -grid) if imported is None else imported
-        exported = max(0, grid) if exported is None else exported
     elif imported is not None and exported is not None:
         grid = exported - imported
     battery = quantity("battery_power", POWER)
@@ -89,21 +116,21 @@ def snapshot(states, mapping):
     charging = text("ev_charging")
     return {
         "schema_version": 1,
-        "solar_w": quantity("solar_power", POWER, non_negative=True),
+        "solar_w": solar,
         "total_load_w": total,
         "main_load_w": main,
         "backup_load_w": backup,
         "grid_w": grid,
         "grid_import_w": imported,
         "grid_export_w": exported,
-        "battery_soc_pct": quantity("battery_soc", {"%": 1}, limit=100, non_negative=True),
+        "battery_soc_pct": quantity("battery_soc", SOC, limit=100, non_negative=True),
         "battery_w": battery,
         "weather_condition": text("weather"),
         "ev_power_w": ev,
         "ev_status": text("ev_status"),
         "ev_charging": charging == "on" if charging in ("on", "off") else None,
         "ev_mode": text("ev_mode"),
-        "ev_current_limit_a": quantity("ev_current_limit", {"A": 1, "mA": 0.001}, non_negative=True),
+        "ev_current_limit_a": quantity("ev_current_limit", CURRENT, non_negative=True),
         "ev_session_kwh": quantity("ev_session_energy", ENERGY, non_negative=True),
         "solar_today_kwh": quantity("solar_today_energy", ENERGY, non_negative=True),
         "load_today_kwh": quantity("load_today_energy", ENERGY, non_negative=True),

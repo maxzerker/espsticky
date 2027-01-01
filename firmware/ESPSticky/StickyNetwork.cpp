@@ -30,6 +30,7 @@ constexpr char kHaPairPath[] = "/api/webhook/espsticky_pair_v1";
 constexpr char kHaSnapshotPath[] = "/api/webhook/espsticky_snapshot_v1";
 constexpr char kHaControlPath[] = "/api/webhook/espsticky_control_v1";
 constexpr size_t kHaSnapshotCapacity = 512 + kHomeRoomLimit * 46 + kHomeTileLimit * 68;
+constexpr size_t kHaSolarHistoryCapacity = 96 + 3 * kSolarDaySlots * 8;
 
 struct NetworkSettings {
   char ssid[33];
@@ -288,20 +289,34 @@ bool startHomeAssistantRequest(HTTPClient &request, WiFiClient &socket, const ch
   return true;
 }
 
-bool fetchHomeAssistant(DashboardData &data) {
+bool fetchHomeAssistant(DashboardData &data, bool solarHistory = false) {
   WiFiClient socket;
   HTTPClient request;
   if (!startHomeAssistantRequest(request, socket, kHaSnapshotPath)) return false;
   request.addHeader("Accept", "text/plain");
   request.addHeader("X-Sticky-Rooms", "1");
-  std::unique_ptr<char[]> body(new (std::nothrow) char[kHaSnapshotCapacity]);
-  if (!body) return false;
+  request.addHeader("X-Sticky-Delta", "1");
+  if (solarHistory) request.addHeader("X-Sticky-Solar-History", "1");
+  auto addRevision = [&](const char *header, uint64_t revision) {
+    if (!revision) return;
+    char text[17];
+    snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(revision));
+    request.addHeader(header, text);
+  };
+  addRevision("X-Sticky-Readings-Revision", data.haReadingsRevision);
+  addRevision("X-Sticky-Rooms-Revision", data.haRoomsRevision);
+  if (solarHistory) addRevision("X-Sticky-Solar-Revision", data.haSolarRevision);
   const int status = request.GET();
-  if (status != HTTP_CODE_OK || !readBody(request, body.get(), kHaSnapshotCapacity)) {
+  if (status == HTTP_CODE_NO_CONTENT) return data.haReadingsRevision != 0;
+  const int length = request.getSize();
+  const size_t capacity = kHaSnapshotCapacity + (solarHistory ? kHaSolarHistoryCapacity : 0) + 96;
+  if (status != HTTP_CODE_OK || length <= 0 || static_cast<size_t>(length) >= capacity) {
     Serial1.printf("Home Assistant snapshot: HTTP %d\n", status);
     return false;
   }
-  return parseHomeAssistantSnapshot(body.get(), data);
+  std::unique_ptr<char[]> body(new (std::nothrow) char[length + 1]);
+  if (!body || !readBody(request, body.get(), length + 1)) return false;
+  return parseHomeAssistantSnapshot(body.get(), data, solarHistory);
 }
 
 HomeActionResult sendHomeControl(uint64_t id, HomeVerb verb) {
@@ -582,7 +597,7 @@ bool pollSync(Preferences &preferences, DashboardData &data, FetchContext contex
     rememberAccessPoint(data.wifiRssi);
     char previousUrl[sizeof(config.sampleUrl)];
     strlcpy(previousUrl, config.sampleUrl, sizeof(previousUrl));
-    data.sampleFeedOnline = data.homeAssistant ? fetchHomeAssistant(data) : fetchOrDiscover(config, data, context);
+    data.sampleFeedOnline = data.homeAssistant ? fetchHomeAssistant(data, context.solarHistory) : fetchOrDiscover(config, data, context);
     finishNetworkTiming(data.sampleFeedOnline ? SyncResult::Ok : SyncResult::FetchFailed,
                         joined - syncStarted, millis() - joined, context);
     if (strcmp(previousUrl, config.sampleUrl) != 0) preferences.putBytes(kConfigKey, &config, sizeof(config));

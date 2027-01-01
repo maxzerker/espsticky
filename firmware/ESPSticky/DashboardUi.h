@@ -88,6 +88,7 @@ class DashboardUi {
   void solar(const DashboardData &data, const ViewState &view);
   void flow(Box box, const DashboardData &data);
   void today(Box box, const DashboardData &data, History history);
+  void liveToday(Box box, const DashboardData &data, History history);
   void ev(const DashboardData &data);
   void settingsPage(const DashboardData &data, const Settings &settings, const ViewState &view);
   void settingsDots(Box pager, SettingsPage active);

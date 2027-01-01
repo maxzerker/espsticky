@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 
 from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
 from .snapshot import encode_snapshot, snapshot
+from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
 PAIR_HOOK = "espsticky_pair_v1"
@@ -30,6 +31,8 @@ PAIR_REQUEST = re.compile(rb"([0-9]{6}) ([0-9a-f]{12}) ([0-9a-f]{32})")
 SNAPSHOT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 CONTROL_REQUEST = re.compile(rb"([0-9a-f]{16}) (on|off|press) ([0-9a-f]{16})")
 NO_CACHE = {"Cache-Control": "no-store"}
+REVISION_HEADERS = {"readings": "X-Sticky-Readings-Revision", "rooms": "X-Sticky-Rooms-Revision",
+                    "solar": "X-Sticky-Solar-Revision"}
 
 
 def current_mapping(entry):
@@ -56,6 +59,7 @@ class Bridge:
         self.discovery = None
         self.recent_commands = {}
         self.controlling = set()
+        self.solar_history = SolarHistory()
 
     async def start_pairing(self):
         async with self.lock:
@@ -110,12 +114,28 @@ class Bridge:
     async def readings(self, hass, _webhook_id, request):
         if self.authorized_device(request) is None:
             return web.Response(status=401, headers=NO_CACHE)
-        values = snapshot(hass.states, current_mapping(self.entry))
+        mapping = current_mapping(self.entry)
+        values = snapshot(hass.states, mapping)
         if request.headers.get("Accept") == "text/plain":
-            body = encode_snapshot(values)
+            sections = [("readings", encode_snapshot(values))]
             if request.headers.get("X-Sticky-Rooms") == "1":
-                body += encode_rooms(hass, configured_rooms(self.entry))
-            return web.Response(text=body, headers=NO_CACHE)
+                sections.append(("rooms", encode_rooms(hass, configured_rooms(self.entry))))
+            if request.headers.get("X-Sticky-Solar-History") == "1":
+                history = await self.solar_history.async_read(hass, mapping)
+                if self.authorized_device(request) is None:
+                    return web.Response(status=401, headers=NO_CACHE)
+                sections.append(("solar", history))
+            if request.headers.get("X-Sticky-Delta") != "1":
+                return web.Response(text="".join(body for _, body in sections), headers=NO_CACHE)
+
+            changed = []
+            for name, body in sections:
+                revision = hashlib.blake2b(body.encode(), digest_size=8).hexdigest()
+                if request.headers.get(REVISION_HEADERS[name]) != revision:
+                    changed.append(f"{name}\t{revision}\n{body}")
+            if changed:
+                return web.Response(text="delta\t1\n" + "".join(changed), headers=NO_CACHE)
+            return web.Response(status=204, headers=NO_CACHE)
         return web.json_response(values, headers=NO_CACHE)
 
     async def control(self, hass, _webhook_id, request):
@@ -224,6 +244,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     webhook.async_unregister(hass, SNAPSHOT_HOOK)
     webhook.async_unregister(hass, CONTROL_HOOK)
     bridge = entry.runtime_data
+    await bridge.solar_history.async_close()
     if bridge.discovery is not None:
         bridge.discovery.close()
     return True

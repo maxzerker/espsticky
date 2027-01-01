@@ -19,7 +19,15 @@ For a manual install, copy [`custom_components/espsticky`](custom_components/esp
 
 Keep the Sticky and Home Assistant on the same trusted IPv4 LAN, with Home Assistant's local HTTP listener available. Pairing uses UDP port **8767**. If the Home Assistant address or HTTP port changes, pair the Sticky again.
 
-In Fast mode on battery, each scheduled wake fetches one snapshot. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
+In Fast mode on battery, each scheduled wake checks for updates with a single request. ESPSticky sends changed readings, rooms, or Solar history sections. When none changed, the reply has no body. Unavailable readings show as `--`. After a failed fetch, the dashboard keeps the last values and shows **Offline**.
+
+## Solar history
+
+Open **Solar → Today** on the Sticky and switch between **Solar**, **Load**, and **Export**. ESPSticky reads the mapped power sensors from Home Assistant Recorder and groups today's readings into 15-minute average kW bars. The timeline follows Home Assistant's local time. Gaps indicate missing recorded readings.
+
+Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPSticky can estimate the total from power history if Recorder has covered the day since midnight. Keep the mapped power entities included in Recorder. Chart history is requested while **Today** is open, using the same sync period as the dashboard. Fast mode refreshes the changed pixels.
+
+In **ESPSticky → Configure → Entity mapping**, the searchable dropdowns show each entity's current reading and unit as of when you opened the form.
 
 ## Home rooms and tiles
 

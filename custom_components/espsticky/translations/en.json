@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Map dashboard readings",
-        "description": "Choose the entities to display. You can leave unavailable readings blank and edit the mapping later.",
+        "description": "Search by name or entity ID. Each option shows the reading and unit from when you opened this form. Leave any unused reading unmapped.",
         "data": {
           "solar_power": "Solar production power",
           "total_load_power": "Total household load power",
@@ -67,6 +67,7 @@
       },
       "mapping": {
         "title": "Edit entity mapping",
+        "description": "Search by name or entity ID. Each option shows the reading and unit from when you opened this form.",
         "data": {
           "solar_power": "Solar production power",
           "total_load_power": "Total household load power",

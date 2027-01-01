@@ -33,6 +33,7 @@ constexpr WeatherDetail kWeather[] = {
 
 constexpr uint8_t kCurrentPresets[] = {6, 8, 10, 13, 16};
 constexpr int kHistoryPoints = 14;
+constexpr int kSolarDaySlots = 112;
 constexpr int kSampleSolarWatts = 6180;
 constexpr int kSampleHomeWatts = 900;
 constexpr int kSampleBackupWatts = 360;
@@ -96,6 +97,14 @@ struct HomeTiles {
   }
 };
 
+struct SolarDay {
+  uint32_t date = 0;
+  uint8_t slots = 0;
+  uint8_t ticks[3]{}; // Positions of 06:00, 12:00 and 18:00 in local time.
+  int estimatedTenths[3]{};
+  int watts[3][kSolarDaySlots]{};
+};
+
 struct DashboardData {
   int solarWatts = kSampleSolarWatts;
   int homeWatts = kSampleHomeWatts;    // Main circuits, excluding the separately measured loads.
@@ -133,7 +142,11 @@ struct DashboardData {
   char haWeather[32] = {};
   char haEvStatus[32] = {};
   char haEvMode[32] = {};
+  uint64_t haReadingsRevision = 0;
+  uint64_t haRoomsRevision = 0;
+  uint64_t haSolarRevision = 0;
   HomeTiles homeTiles;
+  SolarDay solarDay;
 
   int chargerAmps() const {
     if (!evCharging) return 0;

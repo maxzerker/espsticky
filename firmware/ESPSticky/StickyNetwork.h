@@ -10,6 +10,7 @@ enum class ScreenRefresh { Skipped, Partial, Full, Gray4, Failed };
 struct FetchContext {
   bool batteryPowered;
   bool standbyTimer;
+  bool solarHistory = false;
 };
 
 void load(Preferences &preferences, DashboardData &data);

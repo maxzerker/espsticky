@@ -9,15 +9,34 @@ from homeassistant.helpers import area_registry, selector
 
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
-from .snapshot import ENTITY_DOMAINS, snapshot
+from .snapshot import ENTITY_DOMAINS, ENTITY_UNITS, snapshot
 
 
-def mapping_schema(current):
-    fields = {
-        vol.Optional(key, description={"suggested_value": current[key]} if key in current else {}):
-            selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
-        for key, domains in ENTITY_DOMAINS.items()
-    }
+def mapping_schema(hass, current):
+    fields = {}
+    option_groups = {}
+    for key, domains in ENTITY_DOMAINS.items():
+        units = ENTITY_UNITS.get(key)
+        group = (tuple(domains), tuple(units or ()))
+        if group not in option_groups:
+            options = []
+            for state in hass.states.async_all(domains):
+                unit = state.attributes.get("unit_of_measurement") or ""
+                if units and unit not in units:
+                    continue
+                value = f"{state.state[:60]} {unit}".strip() if state.state not in ("unknown", "unavailable") else state.state
+                options.append({"value": state.entity_id, "label": f"{state.name} · {value} ({state.entity_id})"})
+            option_groups[group] = sorted(options, key=lambda option: option["label"].casefold())
+        options = option_groups[group]
+        selected = current.get(key)
+        if selected and not any(option["value"] == selected for option in options):
+            old_state = hass.states.get(selected)
+            label = f"{old_state.name} · {old_state.state} ({selected})" if old_state else f"{selected} · unavailable"
+            options = [{"value": selected, "label": label}, *options]
+        fields[vol.Optional(key, description={"suggested_value": selected} if selected else {})] = selector.SelectSelector(
+            selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.DROPDOWN,
+                                          options=[{"value": "", "label": "Leave unmapped"}, *options])
+        )
     for key in ("grid_positive_import", "battery_positive_discharge"):
         fields[vol.Optional(key, default=current.get(key, False))] = selector.BooleanSelector()
     return vol.Schema(fields)
@@ -43,7 +62,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._mapping = user_input
             return await self.async_step_review()
-        return self.async_show_form(step_id="user", data_schema=mapping_schema({}))
+        return self.async_show_form(step_id="user", data_schema=mapping_schema(self.hass, {}))
 
     async def async_step_review(self, user_input=None):
         if user_input is not None:
@@ -70,7 +89,7 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_mapping(self, user_input=None):
         if user_input is not None:
             return self.async_create_entry(data={**self.config_entry.options, "mapping": user_input})
-        return self.async_show_form(step_id="mapping", data_schema=mapping_schema(current_mapping(self.config_entry)))
+        return self.async_show_form(step_id="mapping", data_schema=mapping_schema(self.hass, current_mapping(self.config_entry)))
 
     async def async_step_rooms(self, user_input=None):
         rooms = configured_rooms(self.config_entry)

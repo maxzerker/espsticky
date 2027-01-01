@@ -504,6 +504,10 @@ bool useNetworkSamples() {
   return (data.homeAssistant || settings.displayMode == DisplayMode::Fast) && !view.liveDemo && StickyNetwork::configured();
 }
 
+bool showingSolarHistory() {
+  return view.page == Page::Solar && view.solarView == SolarView::Today;
+}
+
 void closeHomeAssistantPair() {
   StickyNetwork::stop();
   haPairing = {};
@@ -527,7 +531,7 @@ void refreshHomeSelection() {
 }
 
 void pollNetwork(uint32_t now) {
-  const StickyNetwork::FetchContext context{digitalRead(kExternalPower) == LOW, false};
+  const StickyNetwork::FetchContext context{digitalRead(kExternalPower) == LOW, false, showingSolarHistory()};
   if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) {
     const auto result = StickyNetwork::pollHomeControl(data, view.homeControl, view.homeVerb);
     if (result == HomeActionResult::Sending) return;
@@ -1115,6 +1119,7 @@ void activate(TouchTarget pressed) {
     case Action::Page:
       view.page = static_cast<Page>(pressed.value);
       view.modal = Modal::None;
+      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.date) nextSampleSync = millis();
       break;
     case Action::SettingsPage:
       selectSettingsPage(static_cast<SettingsPage>(pressed.value));
@@ -1146,6 +1151,7 @@ void activate(TouchTarget pressed) {
       break;
     case Action::SolarView:
       view.solarView = static_cast<SolarView>(pressed.value);
+      if (data.homeAssistant && showingSolarHistory() && !data.solarDay.date) nextSampleSync = millis();
       break;
     case Action::History:
       view.history = static_cast<History>(pressed.value);
@@ -1919,9 +1925,10 @@ void stickySetup() {
   readStickyClimate(now);
   if (timerWake && !doubleTapWake && !standbyButtonPressed && !buttonHeld()) {
     if (useNetworkSamples()) {
-      if (StickyNetwork::startSync(data, {digitalRead(kExternalPower) == LOW, true})) {
+      const StickyNetwork::FetchContext context{digitalRead(kExternalPower) == LOW, true, showingSolarHistory()};
+      if (StickyNetwork::startSync(data, context)) {
         while (!standbyButtonPressed && !buttonHeld() &&
-               !StickyNetwork::pollSync(preferences, data, {digitalRead(kExternalPower) == LOW, true})) {
+               !StickyNetwork::pollSync(preferences, data, context)) {
           if (standbyTouchInterrupted) {
             standbyTouchInterrupted = false;
             doubleTapWake = takeTouchGesture(gestureCode) && gestureCode == kTouchDoubleTap;

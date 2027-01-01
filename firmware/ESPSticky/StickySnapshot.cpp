@@ -37,8 +37,7 @@ bool readText(const char *text, char (&value)[Size]) {
   return true;
 }
 
-bool parseRooms(char *body, HomeTiles &home) {
-  if (!*body) return true; // Readings from an integration installed before room configuration.
+bool parseRooms(char *&body, HomeTiles &home) {
   char *header = takeField(body, '\n');
   if (!header || strncmp(header, "rooms\t", 6) != 0) return false;
   int rooms = 0;
@@ -73,13 +72,53 @@ bool parseRooms(char *body, HomeTiles &home) {
     }
   }
   home.roomCount = rooms;
-  return *body == '\0';
-}
+  return true;
 }
 
-void clearHomeAssistantReadings(DashboardData &data) {
-  data.homeAssistant = true;
-  data.sampleFeedOnline = false;
+bool parseReadings(char *line, int *values, int count, int maxValue) {
+  for (int i = 0; i < count; ++i) {
+    const char *field = i == count - 1 ? line : takeField(line, ',');
+    if (!field) return false;
+    if (strcmp(field, "-") == 0) values[i] = kUnavailableReading;
+    else if (!readCount(field, maxValue, values[i])) return false;
+  }
+  return true;
+}
+
+bool parseSolarDay(char *&body, SolarDay &day) {
+  char *header = takeField(body, '\n');
+  if (!header || strncmp(header, "solar\t", 6) != 0) return false;
+  header += 6;
+  const char *date = takeField(header, '\t');
+  int parsedDate = 0;
+  if (!date || !readCount(date, 99991231, parsedDate) || parsedDate < 19700101) return false;
+  if (strcmp(header, "0") == 0) {
+    // Recorder is still preparing this day. Keep the previous readings for the same date.
+    if (day.date != static_cast<uint32_t>(parsedDate)) day.slots = 0;
+    day.date = parsedDate;
+    return true;
+  }
+  const char *slotsField = takeField(header, '\t');
+  int slots = 0;
+  if (!slotsField || !readCount(slotsField, kSolarDaySlots, slots) || !slots) return false;
+  int previousTick = 0;
+  for (int i = 0; i < 3; ++i) {
+    const char *field = i == 2 ? header : takeField(header, '\t');
+    int tick = 0;
+    if (!field || !readCount(field, slots - 1, tick) || tick <= previousTick) return false;
+    day.ticks[i] = previousTick = tick;
+  }
+  char *totals = takeField(body, '\n');
+  if (!totals || !parseReadings(totals, day.estimatedTenths, 3, 30000000)) return false;
+  for (auto &series : day.watts) {
+    char *line = takeField(body, '\n');
+    if (!line || !parseReadings(line, series, slots, 3000000)) return false;
+  }
+  day.date = parsedDate;
+  day.slots = slots;
+  return true;
+}
+void resetReadings(DashboardData &data) {
   data.solarWatts = data.homeWatts = data.backupWatts = data.batteryWatts = kUnavailableReading;
   data.producedTenths = data.loadTenths = data.exportTenths = data.evSessionTenths = kUnavailableReading;
   data.haGrid = data.haTotalLoad = data.haImport = data.haExport = kUnavailableReading;
@@ -87,11 +126,9 @@ void clearHomeAssistantReadings(DashboardData &data) {
   data.homeBatterySoc = data.haEvCharging = -1;
   data.haEvStatus[0] = data.haEvMode[0] = data.haWeather[0] = '\0';
   data.haWeatherIcon = false;
-  data.haRoomSupport = false;
-  data.homeTiles.roomCount = 0;
 }
 
-bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
+bool parseReadingsSection(char *&body, DashboardData &result) {
   char *fields[20];
   for (auto &field : fields) {
     field = body;
@@ -101,13 +138,7 @@ bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
     body = newline + 1;
   }
   if (strcmp(fields[0], "1") != 0) return false;
-
-  // The decoder runs on the Arduino loop. Keep the full staging area off its stack.
-  static DashboardData result;
-  result = data;
-  clearHomeAssistantReadings(result);
-  result.haRoomSupport = *body != '\0';
-  if (!parseRooms(body, result.homeTiles)) return false;
+  resetReadings(result);
   struct Quantity { int field; int *target; float scale; };
   const Quantity quantities[] = {
       {1, &result.solarWatts, 1}, {2, &result.haTotalLoad, 1}, {3, &result.homeWatts, 1},
@@ -151,6 +182,70 @@ bool parseHomeAssistantSnapshot(char *body, DashboardData &data) {
     result.haWeatherIcon = true;
     break;
   }
+  return true;
+}
+
+bool parseDelta(char *body, DashboardData &result) {
+  bool readings = false;
+  bool rooms = false;
+  bool solar = false;
+  while (*body) {
+    char *header = takeField(body, '\n');
+    if (!header) return false;
+    const char *section = takeField(header, '\t');
+    uint64_t revision = 0;
+    if (!section || !readIdentifier(header, revision)) return false;
+    if (strcmp(section, "readings") == 0 && !readings) {
+      if (!parseReadingsSection(body, result)) return false;
+      result.haReadingsRevision = revision;
+      readings = true;
+    } else if (strcmp(section, "rooms") == 0 && !rooms) {
+      if (!parseRooms(body, result.homeTiles)) return false;
+      result.haRoomsRevision = revision;
+      result.haRoomSupport = rooms = true;
+    } else if (strcmp(section, "solar") == 0 && !solar) {
+      if (!parseSolarDay(body, result.solarDay)) return false;
+      result.haSolarRevision = revision;
+      solar = true;
+    } else return false;
+  }
+  return result.haReadingsRevision && (readings || rooms || solar);
+}
+}  // namespace
+
+void clearHomeAssistantReadings(DashboardData &data) {
+  data.homeAssistant = true;
+  data.sampleFeedOnline = false;
+  resetReadings(data);
+  data.haRoomSupport = false;
+  data.homeTiles.roomCount = 0;
+  data.solarDay.date = 0;
+  data.solarDay.slots = 0;
+  data.haReadingsRevision = data.haRoomsRevision = data.haSolarRevision = 0;
+}
+
+bool parseHomeAssistantSnapshot(char *body, DashboardData &data, bool solarHistory) {
+  // The decoder runs on the Arduino loop. Keep the staging area off its stack and apply a response atomically.
+  static DashboardData result;
+  result = data;
+  constexpr char deltaMarker[] = "delta\t1\n";
+  if (strncmp(body, deltaMarker, sizeof(deltaMarker) - 1) == 0) {
+    if (!parseDelta(body + sizeof(deltaMarker) - 1, result)) return false;
+  } else {
+    if (!parseReadingsSection(body, result)) return false;
+    result.haReadingsRevision = result.haRoomsRevision = result.haSolarRevision = 0;
+    result.haRoomSupport = strncmp(body, "rooms\t", 6) == 0;
+    if (result.haRoomSupport) {
+      if (!parseRooms(body, result.homeTiles)) return false;
+    } else result.homeTiles.roomCount = 0;
+    if (*body) {
+      if (!parseSolarDay(body, result.solarDay) || *body) return false;
+    } else if (solarHistory) {
+      result.solarDay.date = 0;
+      result.solarDay.slots = 0;
+    }
+  }
+  result.homeAssistant = true;
   result.sampleFeedOnline = true;
   data = result;
   return true;

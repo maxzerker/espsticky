@@ -672,7 +672,11 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
 }
 
 void DashboardUi::today(Box area, const DashboardData &data, History history) {
-  const Box totals{area.x, area.y, portrait_ || data.homeAssistant ? area.w : area.w / 3, portrait_ ? 159 : area.h};
+  if (data.homeAssistant) {
+    liveToday(area, data, history);
+    return;
+  }
+  const Box totals{area.x, area.y, portrait_ ? area.w : area.w / 3, portrait_ ? 159 : area.h};
   const Box chart = portrait_
       ? Box{area.x, totals.bottom() + kGap, area.w, area.bottom() - totals.bottom() - kGap}
       : Box{totals.right() + 16, area.y, area.right() - totals.right() - 16, area.h};
@@ -688,7 +692,6 @@ void DashboardUi::today(Box area, const DashboardData &data, History history) {
     if (index < 2) display_.drawFastHLine(totals.x + 9, totals.y + totals.h * (index + 1) / 3,
                                            totals.w - 18, TFT_BLACK);
   }
-  if (data.homeAssistant) return;
   text("Power history", chart.x, chart.y, 4);
   text("kW", chart.right(), chart.y, 4, TR_DATUM);
   const Box plot{chart.x + 25, chart.y + 37, chart.w - 25, chart.h - 117};
@@ -709,6 +712,63 @@ void DashboardUi::today(Box area, const DashboardData &data, History history) {
   for (int index = 0; index < 3; ++index) {
     button(column(metric, index, 3, 5), names[index], static_cast<int>(history) == index, Action::History, index);
   }
+}
+
+void DashboardUi::liveToday(Box area, const DashboardData &data, History history) {
+  const int metric = static_cast<int>(history);
+  const char *names[] = {"Solar", "Load", "Export"};
+  const char *headings[] = {"Solar produced today", "Energy used today", "Grid exported today"};
+  const int measured[] = {data.producedTenths, data.loadTenths, data.exportTenths};
+  const auto &day = data.solarDay;
+  const bool estimated = measured[metric] == kUnavailableReading && day.slots &&
+                         day.estimatedTenths[metric] != kUnavailableReading;
+  char energy[24];
+  formatEnergy(energy, sizeof(energy), estimated ? day.estimatedTenths[metric] : measured[metric]);
+
+  const Box summary{area.x, area.y, area.w, 62};
+  display_.drawRoundRect(summary.x, summary.y, summary.w, summary.h, 8, TFT_BLACK);
+  const int labelWidth = summary.w * 55 / 100;
+  fittedBold(headings[metric], {summary.x + 13, summary.y + (estimated ? 2 : 0),
+                              labelWidth - 22, estimated ? 36 : summary.h});
+  if (estimated) compactBold("Estimated from power", summary.x + 13, summary.bottom() - 15, ML_DATUM);
+  fittedBold(energy, {summary.x + labelWidth, summary.y, summary.w - labelWidth - 10, summary.h}, true, TFT_BLACK, true);
+
+  const Box tabs{area.x, area.bottom() - 42, area.w, 42};
+  for (int i = 0; i < 3; ++i) button(column(tabs, i, 3, 6), names[i], i == metric, Action::History, i);
+  const Box plot{area.x + 53, summary.bottom() + 34, area.w - 62, tabs.y - summary.bottom() - 63};
+  const auto &watts = day.watts[metric];
+  int maximum = kUnavailableReading;
+  for (int i = 0; i < day.slots; ++i) maximum = std::max(maximum, watts[i]);
+  if (maximum == kUnavailableReading) {
+    const char *message = day.slots ? "No recorded power for this metric" : "Waiting for Recorder history";
+    fittedBold(message, {area.x, plot.y, area.w, plot.h}, false, TFT_BLACK, true);
+    return;
+  }
+
+  compactBold("15-minute average", plot.x, plot.y - 18, ML_DATUM);
+  compactBold("kW", plot.right(), plot.y - 18, MR_DATUM);
+  int scale = 1000;
+  while (scale < maximum) scale *= 2;
+  for (int tick = 0; tick < 3; ++tick) {
+    const int y = plot.y + tick * plot.h / 2;
+    const int value = scale * (2 - tick) / 2;
+    char label[12];
+    if (value % 1000) snprintf(label, sizeof(label), "%d.%d", value / 1000, value % 1000 / 100);
+    else snprintf(label, sizeof(label), "%d", value / 1000);
+    compactBold(label, plot.x - 6, y, MR_DATUM);
+    display_.drawFastHLine(plot.x, y, plot.w, TFT_BLACK);
+  }
+  for (int i = 0; i < day.slots; ++i) {
+    if (watts[i] == kUnavailableReading) continue;
+    const Box bar = column(plot, i, day.slots, 1);
+    const int height = std::max(1, static_cast<int>(static_cast<int64_t>(watts[i]) * plot.h / scale));
+    display_.fillRect(bar.x, bar.bottom() - height, bar.w, height, TFT_BLACK);
+  }
+  const int y = plot.bottom() + 12;
+  compactBold("00:00", plot.x, y, ML_DATUM);
+  const char *hours[] = {"06:00", "12:00", "18:00"};
+  for (int i = 0; i < 3; ++i) compactBold(hours[i], plot.x + day.ticks[i] * plot.w / day.slots, y, MC_DATUM);
+  compactBold("24:00", plot.right(), y, MR_DATUM);
 }
 
 void DashboardUi::ev(const DashboardData &data) {
