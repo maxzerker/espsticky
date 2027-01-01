@@ -2,14 +2,35 @@
 
 from time import monotonic
 
+import probatio
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers import area_registry, selector
+from homeassistant.data_entry_flow import section
+from homeassistant.helpers import area_registry, entity_registry, selector
 
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
 from .snapshot import ENTITY_DOMAINS, ENTITY_UNITS, snapshot
+
+MAPPING_CATEGORIES = {
+    "solar_load": ("solar_power", "solar_today_energy", "total_load_power", "load_today_energy",
+                   "main_load_power", "backup_load_power"),
+    "grid": ("grid_power", "grid_positive_import", "grid_import_power", "grid_export_power", "export_today_energy"),
+    "battery": ("battery_soc", "battery_power", "battery_positive_discharge", "battery_charge_power",
+                "battery_discharge_power"),
+    "weather": ("weather",),
+    "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
+}
+UNMAPPED = "unmapped"
+
+
+def entity_option(hass, entity_id):
+    if state := hass.states.get(entity_id):
+        unit = state.attributes.get("unit_of_measurement") or ""
+        value = f"{state.state[:60]} {unit}".strip() if state.state not in ("unknown", "unavailable") else state.state
+        return {"value": entity_id, "label": f"{state.name} · {value} ({entity_id})"}
+    return {"value": entity_id, "label": f"{entity_id} · unavailable"}
 
 
 def mapping_schema(hass, current):
@@ -24,22 +45,36 @@ def mapping_schema(hass, current):
                 unit = state.attributes.get("unit_of_measurement") or ""
                 if units and unit not in units:
                     continue
-                value = f"{state.state[:60]} {unit}".strip() if state.state not in ("unknown", "unavailable") else state.state
-                options.append({"value": state.entity_id, "label": f"{state.name} · {value} ({state.entity_id})"})
+                options.append(entity_option(hass, state.entity_id))
             option_groups[group] = sorted(options, key=lambda option: option["label"].casefold())
         options = option_groups[group]
         selected = current.get(key)
         if selected and not any(option["value"] == selected for option in options):
-            old_state = hass.states.get(selected)
-            label = f"{old_state.name} · {old_state.state} ({selected})" if old_state else f"{selected} · unavailable"
-            options = [{"value": selected, "label": label}, *options]
-        fields[vol.Optional(key, description={"suggested_value": selected} if selected else {})] = selector.SelectSelector(
-            selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.DROPDOWN,
-                                          options=[{"value": "", "label": "Leave unmapped"}, *options])
+            options = [entity_option(hass, selected), *options]
+        fields[key] = (
+            probatio.Optional(key, description={"suggested_value": selected} if selected else {}),
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                options=[{"value": UNMAPPED, "label": "Leave unmapped"}, *options],
+            )),
         )
     for key in ("grid_positive_import", "battery_positive_discharge"):
-        fields[vol.Optional(key, default=current.get(key, False))] = selector.BooleanSelector()
-    return vol.Schema(fields)
+        fields[key] = (probatio.Optional(key, default=current.get(key, False)), selector.BooleanSelector())
+    return probatio.Schema({
+        probatio.Optional(category): section(probatio.Schema(dict(fields[key] for key in keys)), {"collapsed": True})
+        for category, keys in MAPPING_CATEGORIES.items()
+    })
+
+
+def update_mapping(current, changes):
+    mapping = dict(current)
+    for values in changes.values():
+        for key, value in values.items():
+            if value in (None, "", UNMAPPED):
+                mapping.pop(key, None)
+            else:
+                mapping[key] = value
+    return mapping
 
 
 def preview(hass, mapping):
@@ -60,9 +95,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
         if user_input is not None:
-            self._mapping = user_input
+            self._mapping = update_mapping({}, user_input)
             return await self.async_step_review()
-        return self.async_show_form(step_id="user", data_schema=mapping_schema(self.hass, {}))
+        return self.async_show_form(step_id="user", data_schema=mapping_schema(self.hass, {}), last_step=False)
 
     async def async_step_review(self, user_input=None):
         if user_input is not None:
@@ -87,9 +122,10 @@ class OptionsFlow(config_entries.OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_mapping(self, user_input=None):
+        current = current_mapping(self.config_entry)
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, "mapping": user_input})
-        return self.async_show_form(step_id="mapping", data_schema=mapping_schema(self.hass, current_mapping(self.config_entry)))
+            return self.async_create_entry(data={**self.config_entry.options, "mapping": update_mapping(current, user_input)})
+        return self.async_show_form(step_id="mapping", data_schema=mapping_schema(self.hass, current))
 
     async def async_step_rooms(self, user_input=None):
         rooms = configured_rooms(self.config_entry)
@@ -113,9 +149,11 @@ class OptionsFlow(config_entries.OptionsFlow):
                 errors["area"] = "unknown_area"
             else:
                 self._room = area_id
+                self._include_other_areas = user_input.get("include_other_areas", False)
                 return await self.async_step_room_entities()
         return self.async_show_form(step_id="add_room", errors=errors, data_schema=vol.Schema({
             vol.Required("area"): selector.AreaSelector(),
+            vol.Optional("include_other_areas", default=False): selector.BooleanSelector(),
         }))
 
     def _room_picker(self):
@@ -126,8 +164,11 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_edit_room(self, user_input=None):
         if user_input is not None:
             self._room = user_input["area"]
+            self._include_other_areas = user_input.get("include_other_areas", False)
             return await self.async_step_room_entities()
-        return self.async_show_form(step_id="edit_room", data_schema=self._room_picker())
+        return self.async_show_form(step_id="edit_room", data_schema=self._room_picker().extend({
+            vol.Optional("include_other_areas", default=False): selector.BooleanSelector(),
+        }))
 
     async def async_step_remove_room(self, user_input=None):
         if user_input is not None:
@@ -152,11 +193,24 @@ class OptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 return self.async_create_entry(data={**self.config_entry.options, "rooms": rooms})
             current = room
-        fields = {
-            vol.Optional(key, description={"suggested_value": current.get(key, [])}):
-                selector.EntitySelector(selector.EntitySelectorConfig(domain=list(domains), multiple=True))
-            for key, domains in (("sensors", SENSOR_DOMAINS), ("controls", CONTROL_DOMAINS))
-        }
+        registry = entity_registry.async_get(self.hass)
+        fields = {}
+        for key, domains in (("sensors", SENSOR_DOMAINS), ("controls", CONTROL_DOMAINS)):
+            selected = current.get(key, [])
+            states = self.hass.states.async_all(domains)
+            in_room = {
+                state.entity_id for state in states if (entry := registry.async_get(state.entity_id))
+                and entity_registry.async_get_effective_area_id(self.hass, entry) == self._room
+            }
+            choices = in_room.union(selected)
+            if self._include_other_areas:
+                choices.update(state.entity_id for state in states)
+            options = sorted((entity_option(self.hass, entity_id) for entity_id in choices),
+                             key=lambda option: (option["value"] not in in_room, option["label"].casefold()))
+            if options:
+                fields[vol.Optional(key, description={"suggested_value": selected})] = selector.SelectSelector(
+                    selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.DROPDOWN, multiple=True, options=options)
+                )
         return self.async_show_form(step_id="room_entities", errors=errors, data_schema=vol.Schema(fields),
                                     description_placeholders={"room": self._area_name(self._room)})
 

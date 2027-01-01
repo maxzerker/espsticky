@@ -13,7 +13,7 @@ For a manual install, copy [`custom_components/espsticky`](custom_components/esp
 ## Set up and pair
 
 1. [Build and flash the Arduino firmware](firmware/README.md) from the same repository version as the integration.
-2. [Add ESPSticky to Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=espsticky). Choose the entities to display and preview their readings. If you have a measured total household load, select it directly. Map main load separately if it excludes the backup and EV circuits.
+2. [Add ESPSticky to Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=espsticky). Open the relevant mapping categories and preview their readings. If you have a measured total household load, select it directly. Map main load separately if it excludes the backup and EV circuits.
 3. In **ESPSticky → Configure → Pair a Sticky**, generate a six-digit code. On the Sticky, join Wi-Fi and enter the code under **Settings → second page → Home Assistant**. Confirm the pairing in Home Assistant after the Sticky displays the readings.
 4. Open **Configure → Entity mapping** to change the readings or **Remove a Sticky** to revoke a display's access.
 
@@ -27,11 +27,13 @@ Open **Solar → Today** on the Sticky and switch between **Solar**, **Load**, a
 
 Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPSticky can estimate the total from power history if Recorder has covered the day since midnight. Keep the mapped power entities included in Recorder. Chart history is requested while **Today** is open, using the same sync period as the dashboard. Fast mode refreshes the changed pixels.
 
-In **ESPSticky → Configure → Entity mapping**, the searchable dropdowns show each entity's current reading and unit as of when you opened the form.
+In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. The searchable dropdowns show each entity's current reading and unit as of when you opened the form.
 
 ## Home rooms and tiles
 
-In Home Assistant, open **ESPSticky → Configure → Home rooms and tiles**. Add the areas you want to see and select the sensors and controls for each. The display supports up to eight rooms and 48 tiles total. Each room can include sensors, binary sensors, switches, lights, toggle helpers, and buttons. Selected controls are available on every paired Sticky.
+In Home Assistant, open **Settings → Devices & services → ESPSticky → Configure → Rooms, sensors and controls**. Add an Area and select the entities to show. The picker includes entities assigned directly to the Area and entities that inherit the Area from their device. Enable **Show entities from all areas** when selecting a room to include unassigned helpers or devices from other areas.
+
+The display supports up to eight rooms and 48 tiles total. Each room can include sensors, binary sensors, switches, lights, toggle helpers, and buttons. Selected controls are available on every paired Sticky.
 
 On the Sticky's **Home** screen, tap the room name to switch rooms, then choose **Sensors** or **Controls**. Swipe up to expand Home Assistant to six tiles per page, or down to bring back the Solar card. Swipe horizontally across the tiles or tap a dot to change pages. Tap an available control, review the action and entity name, and confirm. Switches use an explicit on or off command. Buttons send one press per confirmation. A Sticky with no connection keeps displaying its last readings and disables live control tiles.
 

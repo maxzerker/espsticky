@@ -3,31 +3,56 @@
     "step": {
       "user": {
         "title": "Map dashboard readings",
-        "description": "Search by name or entity ID. Each option shows the reading and unit from when you opened this form. Leave any unused reading unmapped.",
-        "data": {
-          "solar_power": "Solar production power",
-          "total_load_power": "Total household load power",
-          "main_load_power": "Main load excluding backup and EV",
-          "backup_load_power": "Backup load power",
-          "grid_power": "Signed grid power",
-          "grid_import_power": "Grid import power",
-          "grid_export_power": "Grid export power",
-          "battery_soc": "Home battery state of charge",
-          "battery_power": "Signed battery power",
-          "battery_charge_power": "Battery charging power",
-          "battery_discharge_power": "Battery discharging power",
-          "weather": "Current weather",
-          "ev_power": "EV charging power",
-          "ev_status": "EV charger status",
-          "ev_charging": "EV currently charging",
-          "ev_mode": "EV charger mode",
-          "ev_current_limit": "EV charger current limit",
-          "ev_session_energy": "EV session energy",
-          "solar_today_energy": "Solar energy produced today",
-          "load_today_energy": "Household energy used today",
-          "export_today_energy": "Grid energy exported today",
-          "grid_positive_import": "Positive signed grid power means import",
-          "battery_positive_discharge": "Positive signed battery power means discharge"
+        "description": "Open a category to choose entities. Each option shows its current reading and unit. You can finish setup with categories left unmapped.",
+        "sections": {
+          "solar_load": {
+            "name": "Solar & Load",
+            "data": {
+              "solar_power": "Solar production power",
+              "solar_today_energy": "Solar energy produced today",
+              "total_load_power": "Total household load power",
+              "load_today_energy": "Household energy used today",
+              "main_load_power": "Main load excluding backup and EV",
+              "backup_load_power": "Backup load power"
+            }
+          },
+          "grid": {
+            "name": "Grid",
+            "data": {
+              "grid_power": "Signed grid power",
+              "grid_positive_import": "Positive signed grid power means import",
+              "grid_import_power": "Grid import power",
+              "grid_export_power": "Grid export power",
+              "export_today_energy": "Grid energy exported today"
+            }
+          },
+          "battery": {
+            "name": "Home Battery",
+            "data": {
+              "battery_soc": "Home battery state of charge",
+              "battery_power": "Signed battery power",
+              "battery_positive_discharge": "Positive signed battery power means discharge",
+              "battery_charge_power": "Battery charging power",
+              "battery_discharge_power": "Battery discharging power"
+            }
+          },
+          "weather": {
+            "name": "Weather",
+            "data": {
+              "weather": "Current weather"
+            }
+          },
+          "ev_charger": {
+            "name": "EV Charger",
+            "data": {
+              "ev_power": "EV charging power",
+              "ev_status": "EV charger status",
+              "ev_charging": "EV currently charging",
+              "ev_mode": "EV charger mode",
+              "ev_current_limit": "EV charger current limit",
+              "ev_session_energy": "EV session energy"
+            }
+          }
         }
       },
       "review": {
@@ -41,7 +66,17 @@
     "step": {
       "init": {
         "title": "ESPSticky",
-        "menu_options": { "rooms": "Home rooms and tiles", "mapping": "Entity mapping", "preview": "Preview readings", "pair": "Pair a Sticky", "revoke": "Remove a Sticky" }
+        "menu_options": {
+          "rooms": "Rooms, sensors and controls",
+          "mapping": "Entity mapping",
+          "preview": "Preview readings",
+          "pair": "Pair a Sticky",
+          "revoke": "Remove a Sticky"
+        },
+        "menu_option_descriptions": {
+          "rooms": "Choose the areas and tiles that appear on the Sticky’s Home screen.",
+          "mapping": "Map Solar & Load, Grid, Home Battery, Weather and EV Charger readings."
+        }
       },
       "rooms": {
         "title": "Home rooms and tiles",
@@ -50,11 +85,18 @@
       },
       "add_room": {
         "title": "Add a room",
-        "data": { "area": "Home Assistant area" }
+        "description": "Choose an area. The next step lists sensors and controls assigned to that area or to devices in it.",
+        "data": {
+          "area": "Home Assistant area",
+          "include_other_areas": "Show entities from all areas"
+        }
       },
       "edit_room": {
         "title": "Edit room tiles",
-        "data": { "area": "Room" }
+        "data": {
+          "area": "Room",
+          "include_other_areas": "Show entities from all areas"
+        }
       },
       "remove_room": {
         "title": "Remove a room from the Sticky",
@@ -62,36 +104,64 @@
       },
       "room_entities": {
         "title": "Tiles for {room}",
-        "description": "Select the entities you want to see or control in this room. Switches, lights, and toggle helpers support on and off. Buttons run once per confirmed press.",
-        "data": { "sensors": "Sensors and binary sensors", "controls": "Switches, lights, toggle helpers and buttons" }
+        "description": "Choose the sensors and controls to show in this room. If an entity is missing, assign it to this area in Home Assistant or enable Show entities from all areas when choosing the room.",
+        "data": {
+          "sensors": "Sensors and binary sensors",
+          "controls": "Switches, lights, toggle helpers and buttons"
+        }
       },
       "mapping": {
         "title": "Edit entity mapping",
-        "description": "Search by name or entity ID. Each option shows the reading and unit from when you opened this form.",
-        "data": {
-          "solar_power": "Solar production power",
-          "total_load_power": "Total household load power",
-          "main_load_power": "Main load excluding backup and EV",
-          "backup_load_power": "Backup load power",
-          "grid_power": "Signed grid power",
-          "grid_import_power": "Grid import power",
-          "grid_export_power": "Grid export power",
-          "battery_soc": "Home battery state of charge",
-          "battery_power": "Signed battery power",
-          "battery_charge_power": "Battery charging power",
-          "battery_discharge_power": "Battery discharging power",
-          "weather": "Current weather",
-          "ev_power": "EV charging power",
-          "ev_status": "EV charger status",
-          "ev_charging": "EV currently charging",
-          "ev_mode": "EV charger mode",
-          "ev_current_limit": "EV charger current limit",
-          "ev_session_energy": "EV session energy",
-          "solar_today_energy": "Solar energy produced today",
-          "load_today_energy": "Household energy used today",
-          "export_today_energy": "Grid energy exported today",
-          "grid_positive_import": "Positive signed grid power means import",
-          "battery_positive_discharge": "Positive signed battery power means discharge"
+        "description": "Open the categories you want to edit. Each option shows its current reading and unit. Use Leave unmapped to clear a selection.",
+        "sections": {
+          "solar_load": {
+            "name": "Solar & Load",
+            "data": {
+              "solar_power": "Solar production power",
+              "solar_today_energy": "Solar energy produced today",
+              "total_load_power": "Total household load power",
+              "load_today_energy": "Household energy used today",
+              "main_load_power": "Main load excluding backup and EV",
+              "backup_load_power": "Backup load power"
+            }
+          },
+          "grid": {
+            "name": "Grid",
+            "data": {
+              "grid_power": "Signed grid power",
+              "grid_positive_import": "Positive signed grid power means import",
+              "grid_import_power": "Grid import power",
+              "grid_export_power": "Grid export power",
+              "export_today_energy": "Grid energy exported today"
+            }
+          },
+          "battery": {
+            "name": "Home Battery",
+            "data": {
+              "battery_soc": "Home battery state of charge",
+              "battery_power": "Signed battery power",
+              "battery_positive_discharge": "Positive signed battery power means discharge",
+              "battery_charge_power": "Battery charging power",
+              "battery_discharge_power": "Battery discharging power"
+            }
+          },
+          "weather": {
+            "name": "Weather",
+            "data": {
+              "weather": "Current weather"
+            }
+          },
+          "ev_charger": {
+            "name": "EV Charger",
+            "data": {
+              "ev_power": "EV charging power",
+              "ev_status": "EV charger status",
+              "ev_charging": "EV currently charging",
+              "ev_mode": "EV charger mode",
+              "ev_current_limit": "EV charger current limit",
+              "ev_session_energy": "EV session energy"
+            }
+          }
         }
       },
       "preview": { "title": "Preview readings", "description": "{preview}" },
