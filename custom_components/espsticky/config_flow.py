@@ -40,20 +40,34 @@ def entity_option(hass, entity_id):
 def mapping_option(hass, entity_id):
     state = hass.states.get(entity_id)
     registry_entry = entity_registry.async_get(hass).async_get(entity_id)
-    name = state.name if state else entity_id
-    location = []
+    friendly_name = state.name if state else entity_id
+    name = friendly_name
+    area_name = None
+    device_name = None
     if registry_entry:
         name = registry_entry.name or (registry_entry.original_name if registry_entry.has_entity_name else None) or name
         area_id = entity_registry.async_get_effective_area_id(hass, registry_entry)
         if area_id and (area := area_registry.async_get(hass).async_get_area(area_id)):
-            location.append(area.name)
+            area_name = area.name
         if registry_entry.device_id and (device := device_registry.async_get(hass).async_get(registry_entry.device_id)):
-            if device_name := device.name_by_user or device.name:
-                location.append(device_name)
-    details = " › ".join(location)
+            device_name = device.name_by_user or device.name
+    details = " › ".join(filter(None, (area_name, device_name)))
     reading = recent_reading(state)
-    return {"id": entity_id, "entity_id": entity_id, "primary": name,
-            "secondary": f"{reading} · {details}" if details else reading, "hide_clear": True}
+    return {
+        "id": entity_id,
+        "entity_id": entity_id,
+        "primary": name,
+        "secondary": f"{reading} · {details}" if details else reading,
+        "hide_clear": True,
+        # HA indexes these labels for native entity picker search, including extra options.
+        "search_labels": {
+            "entityName": name,
+            "friendlyName": friendly_name,
+            "entityId": entity_id,
+            "areaName": area_name,
+            "deviceName": device_name,
+        },
+    }
 
 
 class ReadingPicker(selector.EntitySelector):
@@ -61,8 +75,14 @@ class ReadingPicker(selector.EntitySelector):
 
     def __init__(self, options):
         super().__init__()
-        self._options = [{"id": UNMAPPED, "primary": "Leave unmapped", "icon": "mdi:close-circle-outline", "hide_clear": True},
-                         *options]
+        unmapped_label = "Leave unmapped"
+        self._options = [{
+            "id": UNMAPPED,
+            "primary": unmapped_label,
+            "icon": "mdi:close-circle-outline",
+            "hide_clear": True,
+            "search_labels": {"entityName": unmapped_label},
+        }, *options]
         self._choices = {option["id"] for option in self._options}
 
     def serialize(self):
