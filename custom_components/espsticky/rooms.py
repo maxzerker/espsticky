@@ -1,9 +1,13 @@
 """Room tiles and the explicit set of Home Assistant actions exposed to a Sticky."""
 
 from hashlib import sha256
+from math import isfinite
+import re
 from unicodedata import normalize
 
 from homeassistant.helpers import area_registry, device_registry, entity_registry
+
+from .snapshot import format_wire_number
 
 SENSOR_DOMAINS = ("sensor", "binary_sensor")
 SWITCH_DOMAINS = ("switch", "light", "input_boolean")
@@ -11,6 +15,10 @@ BUTTON_DOMAINS = ("button", "input_button")
 CONTROL_DOMAINS = SWITCH_DOMAINS + BUTTON_DOMAINS
 MAX_ROOMS = 8
 MAX_TILES = 48
+DECIMAL_STATE = re.compile(
+    r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    r"|[+-]?[0-9]+[eE][+-]?[0-9]+"
+)
 BINARY_LABELS = {
     "door": ("Closed", "Open"),
     "garage_door": ("Closed", "Open"),
@@ -85,8 +93,11 @@ def encode_rooms(hass, rooms):
                 elif domain == "binary_sensor" and value in ("on", "off"):
                     labels = BINARY_LABELS.get(state.attributes.get("device_class"), ("Off", "On"))
                     value = labels[value == "on"]
-                elif unit := state.attributes.get("unit_of_measurement"):
-                    value = f"{value} {unit}"
+                else:
+                    if domain == "sensor" and DECIMAL_STATE.fullmatch(value) and isfinite(number := float(value)):
+                        value = format_wire_number(number)
+                    if unit := state.attributes.get("unit_of_measurement"):
+                        value = f"{value} {unit}"
             tiles.append(f"{kind}\t{identifier}\t{name}\t{display_text(value, 22)}\n")
         rows.append(f"{tile_id(area_id)}\t{display_text(area.name, 24, 'Room')}\t{len(tiles)}\n" + "".join(tiles))
     return f"rooms\t{len(rows)}\n" + "".join(rows)

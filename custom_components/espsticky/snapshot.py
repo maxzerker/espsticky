@@ -8,6 +8,7 @@ VOLTAGE = {"mV": 0.001, "V": 1, "kV": 1000}
 FREQUENCY = {"Hz": 1, "kHz": 1000}
 CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
+WIRE_DECIMAL_PLACES = 2
 GRID_POWER_SOURCE = "grid_power_source"
 BATTERY_POWER_SOURCE = "battery_power_source"
 POWER_SOURCE_FIELDS = {
@@ -193,17 +194,25 @@ def snapshot(states, mapping):
     }
 
 
+def format_wire_number(value):
+    """Encode a number with up to two decimal places for the display."""
+    if value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    text = f"{value:.{WIRE_DECIMAL_PLACES}f}".rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
 def encode_snapshot(values):
     """Use bounded, newline-delimited fields on embedded clients."""
     fields = ["1"]
     for key in WIRE_FIELDS:
         value = values[key]
-        if value is None:
-            fields.append("")
-        elif isinstance(value, bool):
+        if isinstance(value, bool):
             fields.append("1" if value else "0")
         elif isinstance(value, str):
             fields.append("".join(c if " " <= c <= "~" else " " for c in value)[:31].strip())
         else:
-            fields.append(f"{value:.3f}")
+            fields.append(format_wire_number(value))
     return "\n".join(fields) + "\n"

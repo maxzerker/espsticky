@@ -22,7 +22,14 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .rooms import BUTTON_DOMAINS, SWITCH_DOMAINS, configured_rooms, encode_rooms, find_control
-from .snapshot import POWER_DETAIL_FIELDS, enabled_categories, encode_snapshot, snapshot
+from .snapshot import (
+    POWER_DETAIL_FIELDS,
+    WIRE_DECIMAL_PLACES,
+    enabled_categories,
+    encode_snapshot,
+    format_wire_number,
+    snapshot,
+)
 from .solar_history import SolarHistory
 
 DOMAIN = "espsticky"
@@ -201,12 +208,10 @@ class Bridge:
             if request.headers.get("X-Sticky-Categories") == "1":
                 readings += f"categories\t{enabled_categories(mapping)}\n"
             if request.headers.get("X-Sticky-Grid-Import-Today") == "1":
-                imported_today = values["import_today_kwh"]
-                energy = "" if imported_today is None else f"{imported_today:.3f}"
+                energy = format_wire_number(values["import_today_kwh"])
                 readings += f"import_today\t{energy}\n"
             if request.headers.get("X-Sticky-Power-Details") == "1":
-                details = (values[key] for key in POWER_DETAIL_FIELDS)
-                fields = "\t".join("" if value is None else f"{value:.3f}" for value in details)
+                fields = "\t".join(format_wire_number(values[key]) for key in POWER_DETAIL_FIELDS)
                 readings += f"power_details\t{fields}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
@@ -234,7 +239,10 @@ class Bridge:
             if changed:
                 return web.Response(text="delta\t1\n" + "".join(changed), headers=response_headers)
             return web.Response(status=204, headers=response_headers)
-        return web.json_response(values, headers=NO_CACHE)
+        return web.json_response({
+            key: round(value, WIRE_DECIMAL_PLACES) if isinstance(value, float) else value
+            for key, value in values.items()
+        }, headers=NO_CACHE)
 
     async def control(self, hass, _webhook_id, request):
         device = self.authorized_device(request)
