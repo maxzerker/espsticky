@@ -27,7 +27,7 @@ Open **Solar → Today** on the Sticky and switch between **Solar**, **Load**, a
 
 Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPSticky can estimate the total from power history if Recorder has covered the day since midnight. Keep the mapped power entities included in Recorder. Chart history is requested while **Today** is open, using the same sync period as the dashboard. Fast mode refreshes the changed pixels.
 
-In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. The searchable dropdowns show each entity's current reading and unit as of when you opened the form.
+In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. Search by entity name or ID in the Home Assistant picker. Each result shows the reading and unit from when you opened the form, with the area and device when available.
 
 ## Home rooms and tiles
 

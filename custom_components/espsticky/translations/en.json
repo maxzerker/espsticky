@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Map dashboard readings",
-        "description": "Open a category to choose entities. Each option shows its current reading and unit. You can finish setup with categories left unmapped.",
+        "description": "Open a category and search for an entity by name or ID. Each result shows its reading and unit from when you opened the form. You can finish setup with categories left unmapped.",
         "sections": {
           "solar_load": {
             "name": "Solar & Load",
@@ -112,7 +112,7 @@
       },
       "mapping": {
         "title": "Edit entity mapping",
-        "description": "Open the categories you want to edit. Each option shows its current reading and unit. Use Leave unmapped to clear a selection.",
+        "description": "Open a category and search by entity name or ID. The reading, area, and device appear below each name. Readings are taken when you open the form. Use Leave unmapped to clear a selection.",
         "sections": {
           "solar_load": {
             "name": "Solar & Load",

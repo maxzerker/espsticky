@@ -7,7 +7,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
-from homeassistant.helpers import area_registry, entity_registry, selector
+from homeassistant.helpers import area_registry, device_registry, entity_registry, selector
 
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms
@@ -25,12 +25,57 @@ MAPPING_CATEGORIES = {
 UNMAPPED = "unmapped"
 
 
+def recent_reading(state):
+    if state is None:
+        return "unavailable"
+    if state.state in ("unknown", "unavailable"):
+        return state.state
+    unit = state.attributes.get("unit_of_measurement") or ""
+    return f"{state.state[:60]} {unit}".strip()
+
+
 def entity_option(hass, entity_id):
-    if state := hass.states.get(entity_id):
-        unit = state.attributes.get("unit_of_measurement") or ""
-        value = f"{state.state[:60]} {unit}".strip() if state.state not in ("unknown", "unavailable") else state.state
-        return {"value": entity_id, "label": f"{state.name} · {value} ({entity_id})"}
-    return {"value": entity_id, "label": f"{entity_id} · unavailable"}
+    state = hass.states.get(entity_id)
+    name = state.name if state else entity_id
+    return {"value": entity_id, "label": f"{name} · {recent_reading(state)} ({entity_id})"}
+
+
+def mapping_option(hass, entity_id):
+    state = hass.states.get(entity_id)
+    registry_entry = entity_registry.async_get(hass).async_get(entity_id)
+    name = state.name if state else entity_id
+    location = []
+    if registry_entry:
+        name = registry_entry.name or (registry_entry.original_name if registry_entry.has_entity_name else None) or name
+        area_id = entity_registry.async_get_effective_area_id(hass, registry_entry)
+        if area_id and (area := area_registry.async_get(hass).async_get_area(area_id)):
+            location.append(area.name)
+        if registry_entry.device_id and (device := device_registry.async_get(hass).async_get(registry_entry.device_id)):
+            if device_name := device.name_by_user or device.name:
+                location.append(device_name)
+    details = " › ".join(location)
+    reading = recent_reading(state)
+    return {"id": entity_id, "entity_id": entity_id, "primary": name,
+            "secondary": f"{reading} · {details}" if details else reading, "hide_clear": True}
+
+
+class ReadingPicker(selector.EntitySelector):
+    """Use HA's native picker with a recent reading in each entity row."""
+
+    def __init__(self, options):
+        super().__init__()
+        self._options = [{"id": UNMAPPED, "primary": "Leave unmapped", "icon": "mdi:close-circle-outline", "hide_clear": True},
+                         *options]
+        self._choices = {option["id"] for option in self._options}
+
+    def serialize(self):
+        # Supply the annotated rows through the frontend's extra options, without adding duplicate stock rows.
+        return {"selector": {"entity": {"include_entities": [UNMAPPED], "extra_options": self._options}}}
+
+    def __call__(self, value):
+        if not isinstance(value, str) or value not in self._choices:
+            raise probatio.Invalid("Choose an entity from the results")
+        return value
 
 
 def mapping_schema(hass, current):
@@ -45,18 +90,15 @@ def mapping_schema(hass, current):
                 unit = state.attributes.get("unit_of_measurement") or ""
                 if units and unit not in units:
                     continue
-                options.append(entity_option(hass, state.entity_id))
-            option_groups[group] = sorted(options, key=lambda option: option["label"].casefold())
+                options.append(mapping_option(hass, state.entity_id))
+            option_groups[group] = sorted(options, key=lambda option: option["primary"].casefold())
         options = option_groups[group]
         selected = current.get(key)
-        if selected and not any(option["value"] == selected for option in options):
-            options = [entity_option(hass, selected), *options]
+        if selected and not any(option["id"] == selected for option in options):
+            options = [mapping_option(hass, selected), *options]
         fields[key] = (
             probatio.Optional(key, description={"suggested_value": selected} if selected else {}),
-            selector.SelectSelector(selector.SelectSelectorConfig(
-                mode=selector.SelectSelectorMode.DROPDOWN,
-                options=[{"value": UNMAPPED, "label": "Leave unmapped"}, *options],
-            )),
+            ReadingPicker(options),
         )
     for key in ("grid_positive_import", "battery_positive_discharge"):
         fields[key] = (probatio.Optional(key, default=current.get(key, False)), selector.BooleanSelector())
