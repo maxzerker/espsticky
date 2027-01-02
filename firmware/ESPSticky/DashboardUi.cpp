@@ -65,6 +65,50 @@ const char *direction(int watts, const char *positive, const char *negative) {
   return watts > 0 ? positive : watts < 0 ? negative : "Idle";
 }
 
+bool formatBatteryEstimate(char *value, size_t length, const DashboardData &data) {
+  if (data.homeBatterySoc < 0 || data.homeBatterySoc > 100 ||
+      data.batteryWatts == kUnavailableReading || !data.batteryWatts) return false;
+  const bool charging = data.batteryWatts > 0;
+  int minutes = data.batteryEtaMinutes;
+  if (!data.homeAssistant) {
+    // The sample battery is 10 kWh with an 85% charge target and a 15% reserve.
+    const int remainingWh = 100 * (charging ? 85 - data.homeBatterySoc : data.homeBatterySoc - 15);
+    const int watts = abs(data.batteryWatts);
+    minutes = (std::max(0, remainingWh) * 60 + watts / 2) / watts;
+  }
+  if (minutes < 0) return false;
+
+  const char *target = charging ? "to full" : "to min";
+  if (minutes >= 24 * 60) {
+    snprintf(value, length, "%dd %dh %s", minutes / 1440, minutes / 60 % 24, target);
+  } else if (minutes >= 60) {
+    snprintf(value, length, "%dh %dm %s", minutes / 60, minutes % 60, target);
+  } else {
+    snprintf(value, length, "%dm %s", minutes, target);
+  }
+  return true;
+}
+
+void drawVerticalBatteryEstimate(Seeed_GFX &display, const char *value, int x, int centerY, uint16_t ink) {
+  const auto &font = FreeSansBold9pt7b;
+  int width = 0;
+  for (const char *letter = value; *letter; ++letter) width += font.glyph[*letter - font.first].xAdvance;
+  int penY = centerY + width / 2;
+  // Map the glyph pixels bottom-to-top without changing the display or touch rotation.
+  for (const char *letter = value; *letter; ++letter) {
+    const auto &glyph = font.glyph[*letter - font.first];
+    for (int row = 0; row < glyph.height; ++row) {
+      for (int column = 0; column < glyph.width; ++column) {
+        const int bit = row * glyph.width + column;
+        if (font.bitmap[glyph.bitmapOffset + bit / 8] & (0x80 >> (bit % 8))) {
+          display.drawPixel(x + glyph.yOffset + row, penY - glyph.xOffset - column, ink);
+        }
+      }
+    }
+    penY -= glyph.xAdvance;
+  }
+}
+
 void formatStandbyPeriod(char *text, size_t length, uint16_t seconds) {
   if (seconds < 60) snprintf(text, length, "%u sec", static_cast<unsigned>(seconds));
   else snprintf(text, length, "%u min", static_cast<unsigned>(seconds / 60));
@@ -255,7 +299,11 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, 
       display_.drawFastHLine(volume.x, y, 5, y >= volume.bottom() - filled ? paper : ink);
       display_.drawFastHLine(volume.right() - 5, y, 5, y >= volume.bottom() - filled ? paper : ink);
     }
-    percentage(data.homeBatterySoc, cx, gauge.bottom() + 29, 6, MC_DATUM, ink);
+    percentage(data.homeBatterySoc, cx, gauge.bottom() + 26, 4, MC_DATUM, ink);
+    char estimate[24];
+    if (formatBatteryEstimate(estimate, sizeof(estimate), data)) {
+      drawVerticalBatteryEstimate(display_, estimate, gauge.x - 8, gauge.y + gauge.h / 2, ink);
+    }
   } else bold("SOC --", cx, gauge.y + gauge.h / 2, MC_DATUM, ink);
   char rate[18];
   formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
@@ -818,6 +866,10 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
         batteryIcon(data.homeBatterySoc, iconX, textY - 10, 40, TFT_BLACK, white());
         percentage(data.homeBatterySoc, iconX + 48, textY, 4, ML_DATUM, TFT_BLACK);
       } else compactBold("SOC --", iconX, textY, ML_DATUM);
+      char estimate[24];
+      if (formatBatteryEstimate(estimate, sizeof(estimate), data)) {
+        compactBold(estimate, x, mid + 16, ML_DATUM);
+      }
     }
     if (++row < visible) display_.drawFastHLine(x, y + row * rowHeight, area.right() - x, TFT_BLACK);
   }

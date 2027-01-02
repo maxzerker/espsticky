@@ -114,6 +114,7 @@ struct DashboardData {
   int backupWatts = kSampleBackupWatts;
   int batteryWatts = kSampleBatteryWatts; // Positive while charging, negative while discharging.
   int homeBatterySoc = kSampleBatterySoc;
+  int batteryEtaMinutes = -1;
   int stickyBatterySoc = -1;
   char stickyDateTime[24] = "RTC not set";
   int16_t stickyTemperatureTenths = 0;

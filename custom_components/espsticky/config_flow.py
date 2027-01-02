@@ -12,6 +12,7 @@ from homeassistant.helpers import area_registry, device_registry, entity_registr
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms, registered_entity_label
 from .snapshot import (
+    BATTERY_MANUAL_FIELDS,
     BATTERY_POWER_SOURCE,
     ENTITY_DOMAINS,
     ENTITY_UNITS,
@@ -151,6 +152,15 @@ def mapping_schema(hass, current):
     for key in ("grid_positive_import", "battery_positive_discharge"):
         fields[key] = (data_entry_flow.Optional(key, default=current.get(key, False), visible=conditions[key]),
                        selector.BooleanSelector())
+    for key in BATTERY_MANUAL_FIELDS:
+        selected = current.get(key)
+        fields[key] = (
+            data_entry_flow.Optional(key, visible=conditions[key],
+                                     description={"suggested_value": selected} if selected is not None else {}),
+            selector.NumberSelector(selector.NumberSelectorConfig(
+                min=0, max=1_000_000, step=0.01, mode=selector.NumberSelectorMode.BOX, unit_of_measurement="kWh",
+            )),
+        )
     categories = {}
     for category, keys in MAPPING_CATEGORIES.items():
         enabled = f"{category}_enabled"
@@ -162,6 +172,12 @@ def mapping_schema(hass, current):
 
 def update_mapping(current, changes):
     mapping = dict(current)
+    battery = changes.get("battery", {})
+    if battery.get("battery_enabled"):
+        # A cleared optional number input is omitted from the enabled battery section.
+        for key in BATTERY_MANUAL_FIELDS:
+            if key not in battery:
+                mapping.pop(key, None)
     for values in changes.values():
         for key, value in values.items():
             if value in (None, "", UNMAPPED):

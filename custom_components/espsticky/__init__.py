@@ -213,6 +213,8 @@ class Bridge:
             if request.headers.get("X-Sticky-Power-Details") == "1":
                 fields = "\t".join(format_wire_number(values[key]) for key in POWER_DETAIL_FIELDS)
                 readings += f"power_details\t{fields}\n"
+            if request.headers.get("X-Sticky-Battery-ETA") == "1":
+                readings += f"battery_eta\t{format_wire_number(values['battery_eta_minutes'])}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, rooms)))

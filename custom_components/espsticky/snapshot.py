@@ -8,6 +8,10 @@ VOLTAGE = {"mV": 0.001, "V": 1, "kV": 1000}
 FREQUENCY = {"Hz": 1, "kHz": 1000}
 CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
+BATTERY_LIMIT_UNITS = {**ENERGY, **SOC}
+BATTERY_ESTIMATE_FIELDS = ("battery_capacity", "battery_upper_limit", "battery_lower_limit")
+BATTERY_MANUAL_FIELDS = tuple(f"{key}_kwh" for key in BATTERY_ESTIMATE_FIELDS)
+MAX_BATTERY_ETA_MINUTES = 1_000_000
 WIRE_DECIMAL_PLACES = 2
 GRID_POWER_SOURCE = "grid_power_source"
 BATTERY_POWER_SOURCE = "battery_power_source"
@@ -24,7 +28,8 @@ MAPPING_CATEGORIES = {
              "import_today_energy", "export_today_energy", "grid_voltage", "grid_frequency"),
     "battery": ("battery_soc", BATTERY_POWER_SOURCE, "battery_power", "battery_positive_discharge",
                 "battery_charge_power", "battery_discharge_power", "battery_charge_today_energy",
-                "battery_discharge_today_energy"),
+                "battery_discharge_today_energy", "battery_capacity", "battery_capacity_kwh",
+                "battery_upper_limit", "battery_upper_limit_kwh", "battery_lower_limit", "battery_lower_limit_kwh"),
     "weather": ("weather",),
     "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
 }
@@ -51,6 +56,7 @@ ENTITY_DOMAINS = {
     "battery_discharge_power": ["sensor"],
     "battery_charge_today_energy": ["sensor"],
     "battery_discharge_today_energy": ["sensor"],
+    **dict.fromkeys(BATTERY_ESTIMATE_FIELDS, ["sensor", "number", "input_number"]),
     "weather": ["weather"],
     "ev_power": ["sensor"],
     "ev_status": ["sensor", "binary_sensor"],
@@ -73,6 +79,9 @@ ENTITY_UNITS = {
     "grid_frequency": FREQUENCY,
     "ev_current_limit": CURRENT,
     "battery_soc": SOC,
+    "battery_capacity": ENERGY,
+    "battery_upper_limit": BATTERY_LIMIT_UNITS,
+    "battery_lower_limit": BATTERY_LIMIT_UNITS,
 }
 
 
@@ -123,6 +132,41 @@ def active_mapping(mapping):
     return {key: value for key, value in mapping.items() if key not in disabled} if disabled else mapping
 
 
+def battery_eta_minutes(mapping, source, soc, watts):
+    """Estimate time to the active battery limit at the measured power."""
+    if soc is None or watts is None or abs(watts) < 1:
+        return None
+
+    def energy(key, capacity=None):
+        if not mapping.get(key):
+            value = mapping.get(f"{key}_kwh")
+            return value if isinstance(value, (int, float)) and 0 <= value <= 1_000_000 else None
+        state = source(key)
+        if capacity is not None:
+            percent = state_quantity(state, SOC, limit=100, non_negative=True)
+            if percent is not None:
+                return capacity * (percent / 100)
+        return state_quantity(state, ENERGY, non_negative=True)
+
+    capacity = energy("battery_capacity")
+    if not capacity:
+        return None
+    upper = energy("battery_upper_limit", capacity)
+    lower = energy("battery_lower_limit", capacity)
+    if upper is not None and lower is not None and lower >= upper:
+        return None
+    target = upper if watts > 0 else lower
+    if target is None or target > capacity:
+        return None
+
+    stored = capacity * (soc / 100)
+    remaining = round(target - stored if watts > 0 else stored - target, 6)
+    if remaining <= 0:
+        return 0
+    minutes = max(1, round(remaining * 60_000 / abs(watts)))
+    return minutes if minutes <= MAX_BATTERY_ETA_MINUTES else None
+
+
 def snapshot(states, mapping):
     """Read the current states without invoking any device actions."""
     mapping = active_mapping(mapping)
@@ -164,6 +208,7 @@ def snapshot(states, mapping):
         discharge = quantity("battery_discharge_power", POWER, non_negative=True)
         if charge is not None and discharge is not None:
             battery = charge - discharge
+    battery_soc = quantity("battery_soc", SOC, limit=100, non_negative=True)
     charging = text("ev_charging")
     return {
         "schema_version": 1,
@@ -176,8 +221,9 @@ def snapshot(states, mapping):
         "grid_export_w": exported,
         "grid_voltage_v": quantity("grid_voltage", VOLTAGE, non_negative=True),
         "grid_frequency_hz": quantity("grid_frequency", FREQUENCY, non_negative=True),
-        "battery_soc_pct": quantity("battery_soc", SOC, limit=100, non_negative=True),
+        "battery_soc_pct": battery_soc,
         "battery_w": battery,
+        "battery_eta_minutes": battery_eta_minutes(mapping, source, battery_soc, battery),
         "battery_charge_today_kwh": quantity("battery_charge_today_energy", ENERGY, non_negative=True),
         "battery_discharge_today_kwh": quantity("battery_discharge_today_energy", ENERGY, non_negative=True),
         "weather_condition": text("weather"),
