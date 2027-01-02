@@ -10,7 +10,15 @@ CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
 BATTERY_LIMIT_UNITS = {**ENERGY, **SOC}
 BATTERY_ESTIMATE_FIELDS = ("battery_capacity", "battery_upper_limit", "battery_lower_limit")
-BATTERY_MANUAL_FIELDS = tuple(f"{key}_kwh" for key in BATTERY_ESTIMATE_FIELDS)
+BATTERY_MANUAL_FIELDS = {
+    "battery_capacity_kwh": ("kWh", 1_000_000),
+    "battery_upper_limit_pct": ("%", 100),
+    "battery_lower_limit_pct": ("%", 100),
+}
+LEGACY_BATTERY_LIMIT_FIELDS = {
+    "battery_upper_limit_pct": "battery_upper_limit_kwh",
+    "battery_lower_limit_pct": "battery_lower_limit_kwh",
+}
 MAX_BATTERY_ETA_MINUTES = 1_000_000
 WIRE_DECIMAL_PLACES = 2
 GRID_POWER_SOURCE = "grid_power_source"
@@ -29,7 +37,7 @@ MAPPING_CATEGORIES = {
     "battery": ("battery_soc", BATTERY_POWER_SOURCE, "battery_power", "battery_positive_discharge",
                 "battery_charge_power", "battery_discharge_power", "battery_charge_today_energy",
                 "battery_discharge_today_energy", "battery_capacity", "battery_capacity_kwh",
-                "battery_upper_limit", "battery_upper_limit_kwh", "battery_lower_limit", "battery_lower_limit_kwh"),
+                "battery_upper_limit", "battery_upper_limit_pct", "battery_lower_limit", "battery_lower_limit_pct"),
     "weather": ("weather",),
     "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
 }
@@ -132,27 +140,46 @@ def active_mapping(mapping):
     return {key: value for key, value in mapping.items() if key not in disabled} if disabled else mapping
 
 
-def battery_eta_minutes(mapping, source, soc, watts):
+def battery_capacity_kwh(states, mapping):
+    """Read the capacity represented by 100% state of charge."""
+    if entity_id := mapping.get("battery_capacity"):
+        return state_quantity(states.get(entity_id), ENERGY, non_negative=True)
+    value = mapping.get("battery_capacity_kwh")
+    return value if isinstance(value, (int, float)) and 0 < value <= 1_000_000 else None
+
+
+def manual_battery_limit_pct(mapping, field, capacity):
+    """Read a saved percentage or derive it from a 0.3.10 energy limit."""
+    if field in mapping:
+        value = mapping[field]
+        return value if isinstance(value, (int, float)) and 0 <= value <= 100 else None
+    legacy = mapping.get(LEGACY_BATTERY_LIMIT_FIELDS[field])
+    if capacity and isinstance(legacy, (int, float)) and 0 <= legacy <= capacity:
+        return 100 * (legacy / capacity)
+    return None
+
+
+def battery_eta_minutes(states, mapping, soc, watts):
     """Estimate time to the active battery limit at the measured power."""
     if soc is None or watts is None or abs(watts) < 1:
         return None
 
-    def energy(key, capacity=None):
-        if not mapping.get(key):
-            value = mapping.get(f"{key}_kwh")
-            return value if isinstance(value, (int, float)) and 0 <= value <= 1_000_000 else None
-        state = source(key)
-        if capacity is not None:
-            percent = state_quantity(state, SOC, limit=100, non_negative=True)
-            if percent is not None:
-                return capacity * (percent / 100)
-        return state_quantity(state, ENERGY, non_negative=True)
-
-    capacity = energy("battery_capacity")
+    capacity = battery_capacity_kwh(states, mapping)
     if not capacity:
         return None
-    upper = energy("battery_upper_limit", capacity)
-    lower = energy("battery_lower_limit", capacity)
+
+    def limit_energy(key):
+        if entity_id := mapping.get(key):
+            state = states.get(entity_id)
+            percent = state_quantity(state, SOC, limit=100, non_negative=True)
+            if percent is None:
+                return state_quantity(state, ENERGY, non_negative=True)
+        else:
+            percent = manual_battery_limit_pct(mapping, f"{key}_pct", capacity)
+        return capacity * (percent / 100) if percent is not None else None
+
+    upper = limit_energy("battery_upper_limit")
+    lower = limit_energy("battery_lower_limit")
     if upper is not None and lower is not None and lower >= upper:
         return None
     target = upper if watts > 0 else lower
@@ -223,7 +250,7 @@ def snapshot(states, mapping):
         "grid_frequency_hz": quantity("grid_frequency", FREQUENCY, non_negative=True),
         "battery_soc_pct": battery_soc,
         "battery_w": battery,
-        "battery_eta_minutes": battery_eta_minutes(mapping, source, battery_soc, battery),
+        "battery_eta_minutes": battery_eta_minutes(states, mapping, battery_soc, battery),
         "battery_charge_today_kwh": quantity("battery_charge_today_energy", ENERGY, non_negative=True),
         "battery_discharge_today_kwh": quantity("battery_discharge_today_energy", ENERGY, non_negative=True),
         "weather_condition": text("weather"),

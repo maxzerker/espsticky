@@ -17,8 +17,11 @@ from .snapshot import (
     ENTITY_DOMAINS,
     ENTITY_UNITS,
     GRID_POWER_SOURCE,
+    LEGACY_BATTERY_LIMIT_FIELDS,
     MAPPING_CATEGORIES,
     POWER_SOURCE_FIELDS,
+    battery_capacity_kwh,
+    manual_battery_limit_pct,
     snapshot,
 )
 
@@ -152,13 +155,18 @@ def mapping_schema(hass, current):
     for key in ("grid_positive_import", "battery_positive_discharge"):
         fields[key] = (data_entry_flow.Optional(key, default=current.get(key, False), visible=conditions[key]),
                        selector.BooleanSelector())
-    for key in BATTERY_MANUAL_FIELDS:
+    capacity = battery_capacity_kwh(hass.states, current)
+    for key, (unit, maximum) in BATTERY_MANUAL_FIELDS.items():
         selected = current.get(key)
+        if selected is None and key in LEGACY_BATTERY_LIMIT_FIELDS:
+            percent = manual_battery_limit_pct(current, key, capacity)
+            if percent is not None:
+                selected = round(percent, 2)
         fields[key] = (
             data_entry_flow.Optional(key, visible=conditions[key],
                                      description={"suggested_value": selected} if selected is not None else {}),
             selector.NumberSelector(selector.NumberSelectorConfig(
-                min=0, max=1_000_000, step=0.01, mode=selector.NumberSelectorMode.BOX, unit_of_measurement="kWh",
+                min=0, max=maximum, step=0.01, mode=selector.NumberSelectorMode.BOX, unit_of_measurement=unit,
             )),
         )
     categories = {}
@@ -170,7 +178,7 @@ def mapping_schema(hass, current):
     return probatio.Schema(categories)
 
 
-def update_mapping(current, changes):
+def update_mapping(current, changes, states):
     mapping = dict(current)
     battery = changes.get("battery", {})
     if battery.get("battery_enabled"):
@@ -178,6 +186,10 @@ def update_mapping(current, changes):
         for key in BATTERY_MANUAL_FIELDS:
             if key not in battery:
                 mapping.pop(key, None)
+        capacity = battery_capacity_kwh(states, current)
+        for key, legacy in LEGACY_BATTERY_LIMIT_FIELDS.items():
+            if legacy in mapping and (key in battery or manual_battery_limit_pct(current, key, capacity) is not None):
+                mapping.pop(legacy)
     for values in changes.values():
         for key, value in values.items():
             if value in (None, "", UNMAPPED):
@@ -205,7 +217,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
         if user_input is not None:
-            self._mapping = update_mapping({}, user_input)
+            self._mapping = update_mapping({}, user_input, self.hass.states)
             return await self.async_step_review()
         return self.async_show_form(step_id="user", data_schema=mapping_schema(self.hass, {}), last_step=False)
 
@@ -234,7 +246,8 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_mapping(self, user_input=None):
         current = current_mapping(self.config_entry)
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, "mapping": update_mapping(current, user_input)})
+            mapping = update_mapping(current, user_input, self.hass.states)
+            return self.async_create_entry(data={**self.config_entry.options, "mapping": mapping})
         return self.async_show_form(step_id="mapping", data_schema=mapping_schema(self.hass, current))
 
     async def async_step_rooms(self, user_input=None):
