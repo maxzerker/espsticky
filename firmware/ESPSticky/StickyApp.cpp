@@ -544,9 +544,12 @@ void closeHomeAssistantPair() {
 }
 
 void refreshHomeSelection() {
-  const bool powerChoiceAvailable = data.categoryEnabled(MappingCategory::SolarLoad) && data.categoryEnabled(MappingCategory::Grid);
+  const bool solarEnabled = data.categoryEnabled(MappingCategory::SolarLoad);
+  const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
   if ((view.modal == Modal::Outlook && !data.weatherAvailable()) ||
-      (view.modal == Modal::HomePower && !powerChoiceAvailable)) {
+      (view.modal == Modal::HomeToday && (!data.categoryEnabled(MappingCategory::Battery) ||
+                                         (!solarEnabled && !gridEnabled))) ||
+      (view.modal == Modal::HomePower && (!solarEnabled || !gridEnabled))) {
     view.modal = Modal::None;
     view.focused = -1;
   }
@@ -1175,6 +1178,13 @@ void activate(TouchTarget pressed) {
       if (view.page != Page::Home || view.modal != Modal::None) return;
       view.modal = Modal::HomePower;
       break;
+    case Action::HomeToday:
+      if (view.page != Page::Home || view.modal != Modal::None || !data.categoryEnabled(MappingCategory::Battery)) return;
+      view.modal = Modal::HomeToday;
+      break;
+    case Action::HomeExpand:
+      setHomeExpanded(pressed.value != 0);
+      return;
     case Action::HomePower:
       if (view.modal != Modal::HomePower || pressed.value >= static_cast<uint8_t>(HomePowerMode::Count)) return;
       if (settings.homePowerMode != static_cast<HomePowerMode>(pressed.value)) {
@@ -1771,7 +1781,8 @@ bool flushPendingPaint(bool standbyRefresh = false) {
 void sleepAutomatically(bool afterTimerSync = false) {
   if (!autoStandbyOnBattery() || buttonHeld() || standbyButtonPressed || gesture.down || !previousMonoValid ||
       view.modal == Modal::WifiSetup || view.modal == Modal::HomeAssistant || StickyNetwork::syncActive()) return;
-  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms || view.modal == Modal::HomePower) {
+  if (view.modal == Modal::HomeAction || view.modal == Modal::HomeRooms || view.modal == Modal::HomePower ||
+      view.modal == Modal::HomeToday) {
     if (view.modal == Modal::HomeAction && view.homeActionResult == HomeActionResult::Sending) return;
     view.modal = Modal::None;
     view.focused = -1;

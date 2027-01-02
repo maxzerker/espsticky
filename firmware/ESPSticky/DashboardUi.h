@@ -27,7 +27,7 @@ enum class Action : uint8_t {
   TouchBeep, WakeChime, LiveDemo, ConfirmCharge, SleepChime, AutoStandby, WifiSetup,
   WifiOption, WifiKey, WifiNetwork, SettingsPage, EditStandbyPeriod, StandbyPeriod, EditStandbyWake, StandbyWake,
   HomeAssistant, HaDigit, HaErase, HaSubmit, HaCancel, HomeRooms, HomeRoom, HomeFilter,
-  HomePage, HomeControl, ConfirmHomeControl, RetryHomeAssistant, EditHomePower, HomePower
+  HomePage, HomeControl, ConfirmHomeControl, RetryHomeAssistant, EditHomePower, HomePower, HomeToday, HomeExpand
 };
 
 struct TouchTarget {
@@ -78,12 +78,17 @@ class DashboardUi {
   void power(int watts, int x, int y, uint8_t align = TL_DATUM, uint16_t color = TFT_BLACK);
   void percentage(int value, int x, int y, uint8_t font, uint8_t align, uint16_t ink);
   void batteryIcon(int soc, int x, int y, int width, uint16_t ink, uint16_t paper);
-  void homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper);
+  void homeBattery(Box box, const DashboardData &data);
   void header(const DashboardData &data, bool sleeping);
   void navigation(Page page);
   void home(const DashboardData &data, const ViewState &view, HomePowerMode mode);
+  void homePowerDetails(Box live, Box daily, const DashboardData &data, bool gridNow,
+                        const char *gridLabel, int gridWatts, uint16_t ink);
+  void powerMetric(Box box, const char *label, const char *value, uint16_t ink = TFT_BLACK);
+  void homeWeather(const DashboardData &data, bool showIcon, uint16_t ink, uint16_t paper);
+  void homeBatteryToday(const DashboardData &data);
   void homePowerPicker(HomePowerMode mode);
-  void homeRoomTiles(Box house, const DashboardData &data, const ViewState &view);
+  void homeRoomTiles(Box house, const DashboardData &data, const ViewState &view, bool powerCardAvailable);
   void homeRoomPicker(const HomeTiles &tiles, uint64_t selected);
   void homeConfirmation(const DashboardData &data, const ViewState &view);
   void solar(const DashboardData &data, const ViewState &view);

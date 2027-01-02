@@ -134,6 +134,7 @@ void resetReadings(DashboardData &data) {
   data.solarWatts = data.homeWatts = data.backupWatts = data.batteryWatts = kUnavailableReading;
   data.producedTenths = data.loadTenths = data.importTenths = data.exportTenths = data.evSessionTenths = kUnavailableReading;
   data.batteryChargeTenths = data.batteryDischargeTenths = data.gridVoltageTenths = data.gridFrequencyTenths = kUnavailableReading;
+  data.weatherHighTenths = data.weatherLowTenths = kUnavailableReading;
   data.haGrid = data.haTotalLoad = data.haImport = data.haExport = kUnavailableReading;
   data.haEvPower = data.haEvCurrentTenths = kUnavailableReading;
   data.homeBatterySoc = data.batteryEtaMinutes = data.haEvCharging = -1;
@@ -187,6 +188,16 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
     else if (*value && !readCount(value, 10000, result.batteryTargetHundredths)) return false;
     if (*minutes && !readCount(minutes, 1000000, result.batteryEtaMinutes)) return false;
     if (result.batteryTargetHundredths >= 0 && result.batteryEtaMinutes < 0) return false;
+  }
+  constexpr char weatherRangeTag[] = "weather_range\t";
+  if (strncmp(body, weatherRangeTag, sizeof(weatherRangeTag) - 1) == 0) {
+    char *line = takeField(body, '\n');
+    if (!line) return false;
+    char *value = line + sizeof(weatherRangeTag) - 1;
+    const char *high = takeField(value, '\t');
+    if (!high || !*high || !*value || !readQuantity(high, 1, result.weatherHighTenths) ||
+        !readQuantity(value, 1, result.weatherLowTenths) || result.weatherLowTenths < -1000 ||
+        result.weatherHighTenths > 1000 || result.weatherLowTenths > result.weatherHighTenths) return false;
   }
   constexpr uint8_t historyFlags = static_cast<uint8_t>(MappingCategory::SolarLoad) | static_cast<uint8_t>(MappingCategory::Grid);
   if (((previousCategories ^ result.haCategories) & historyFlags) != 0) {

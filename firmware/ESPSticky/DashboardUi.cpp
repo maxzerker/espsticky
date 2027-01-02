@@ -47,7 +47,8 @@ void formatTenths(char *text, size_t length, int tenths, const char *suffix) {
     snprintf(text, length, "--");
     return;
   }
-  snprintf(text, length, "%d.%d%s", tenths / 10, tenths % 10, suffix);
+  const int magnitude = abs(tenths);
+  snprintf(text, length, "%s%d.%d%s", tenths < 0 ? "-" : "", magnitude / 10, magnitude % 10, suffix);
 }
 
 void formatEnergy(char *text, size_t length, int tenths) {
@@ -69,6 +70,8 @@ const char *direction(int watts, const char *positive, const char *negative) {
 struct BatteryEstimate {
   char duration[24] = {};
   char finish[24] = {};
+  char finishTime[6] = {};
+  char finishDay[9] = {};
 };
 
 BatteryEstimate batteryEstimate(const DashboardData &data) {
@@ -117,32 +120,11 @@ BatteryEstimate batteryEstimate(const DashboardData &data) {
   if (gmtime_r(&time, &local)) {
     const char *format = daysAway == 0 ? "at %H:%M" : daysAway == 1 ? "%H:%M tomorrow" : "%d/%m/%y %H:%M";
     strftime(estimate.finish, sizeof(estimate.finish), format, &local);
+    strftime(estimate.finishTime, sizeof(estimate.finishTime), "%H:%M", &local);
+    if (daysAway == 1) strlcpy(estimate.finishDay, "Tomorrow", sizeof(estimate.finishDay));
+    else if (daysAway > 1) strftime(estimate.finishDay, sizeof(estimate.finishDay), "%d/%m/%y", &local);
   }
   return estimate;
-}
-
-void drawVerticalBatteryEstimate(Seeed_GFX &display, const char *value, int x, int centerY, uint16_t ink) {
-  const auto &font = FreeSansBold9pt7b;
-  int width = 0;
-  for (const char *letter = value; *letter; ++letter) width += font.glyph[*letter - font.first].xAdvance;
-  // Keep long estimates between the battery status and percentage.
-  const int span = std::min(width, 144);
-  const int startY = centerY + span / 2;
-  int advance = 0;
-  // Map the glyph pixels bottom-to-top without changing the display or touch rotation.
-  for (const char *letter = value; *letter; ++letter) {
-    const auto &glyph = font.glyph[*letter - font.first];
-    for (int row = 0; row < glyph.height; ++row) {
-      for (int column = 0; column < glyph.width; ++column) {
-        const int bit = row * glyph.width + column;
-        if (font.bitmap[glyph.bitmapOffset + bit / 8] & (0x80 >> (bit % 8))) {
-          const int along = advance + glyph.xOffset + column;
-          display.drawPixel(x + glyph.yOffset + row, startY - along * span / width, ink);
-        }
-      }
-    }
-    advance += glyph.xAdvance;
-  }
 }
 
 void formatStandbyPeriod(char *text, size_t length, uint16_t seconds) {
@@ -314,42 +296,6 @@ void DashboardUi::batteryIcon(int soc, int x, int y, int width, uint16_t ink, ui
   }
 }
 
-void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper) {
-  display_.fillRoundRect(box.x, box.y, box.w, box.h, 10, paper);
-  const int cx = box.x + box.w / 2;
-  const int top = box.y + std::max(0, (box.h - 260) / 2);
-  const char *status = direction(data.batteryWatts, "Charging", "Discharging");
-  compactBold(status, cx, top + 19, MC_DATUM, ink);
-  const Box gauge{cx - 24, top + 49, 48, 110};
-  const bool known = data.homeBatterySoc >= 0 && data.homeBatterySoc <= 100;
-  if (known) {
-    display_.fillRoundRect(cx - 9, gauge.y - 8, 18, 10, 2, ink);
-    display_.fillRoundRect(gauge.x, gauge.y, gauge.w, gauge.h, 6, ink);
-    const Box inside = inset(gauge, 3);
-    display_.fillRoundRect(inside.x, inside.y, inside.w, inside.h, 4, paper);
-    const Box volume = inset(gauge, 6);
-    const int filled = volume.h * data.homeBatterySoc / 100;
-    if (filled) display_.fillRect(volume.x, volume.bottom() - filled, volume.w, filled, ink);
-    for (int mark = 1; mark < 4; ++mark) {
-      const int y = volume.bottom() - mark * volume.h / 4;
-      display_.drawFastHLine(volume.x, y, 5, y >= volume.bottom() - filled ? paper : ink);
-      display_.drawFastHLine(volume.right() - 5, y, 5, y >= volume.bottom() - filled ? paper : ink);
-    }
-    percentage(data.homeBatterySoc, cx, gauge.bottom() + 26, 4, MC_DATUM, ink);
-    const auto estimate = batteryEstimate(data);
-    const int centerY = gauge.y + gauge.h / 2;
-    if (estimate.duration[0]) {
-      drawVerticalBatteryEstimate(display_, estimate.duration, gauge.x - 8, centerY, ink);
-    }
-    if (estimate.finish[0]) {
-      drawVerticalBatteryEstimate(display_, estimate.finish, gauge.right() + 23, centerY, ink);
-    }
-  } else bold("SOC --", cx, gauge.y + gauge.h / 2, MC_DATUM, ink);
-  char rate[18];
-  formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
-  bold(rate, cx, gauge.bottom() + 67, MC_DATUM, ink);
-}
-
 void DashboardUi::header(const DashboardData &data, bool sleeping) {
   constexpr int y = 24;
   const int right = width_ - kMargin;
@@ -471,8 +417,9 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   const bool solarEnabled = data.categoryEnabled(MappingCategory::SolarLoad);
   const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
   const bool batteryEnabled = data.categoryEnabled(MappingCategory::Battery);
-  if (view.homeExpanded || (!solarEnabled && !gridEnabled && !batteryEnabled)) {
-    homeRoomTiles(body_, data, view);
+  const bool powerCardAvailable = solarEnabled || gridEnabled || batteryEnabled;
+  if (view.homeExpanded || !powerCardAvailable) {
+    homeRoomTiles(body_, data, view, powerCardAvailable);
     return;
   }
   const int solarWidth = portrait_ ? body_.w : body_.w * 55 / 100;
@@ -521,119 +468,211 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   const char *heading = gridNow ? "Grid now" : solarEnabled ? "Solar now" : "Home battery";
   const int titleX = solarBox.x + 16;
   const int titleY = solarBox.y + 30;
-  weatherButton_ = {solarBox.right() - 249, solarBox.y + 7, 237, 45};
+  const int split = solarBox.x + solarBox.w / 2;
+  const bool weatherEnabled = data.categoryEnabled(MappingCategory::Weather);
+  weatherButton_ = {split, solarBox.y + 7, solarBox.right() - 12 - split, 45};
+  const int titleRight = weatherEnabled || canChoosePower ? split : solarBox.right() - 16;
+  display_.setTextSize(1);
+  display_.setFreeFont(&FreeSansBold18pt7b);
+  if (display_.textWidth(heading, 1) + (canChoosePower ? 24 : 6) > titleRight - titleX) {
+    display_.setFreeFont(&FreeSansBold12pt7b);
+  }
+  const int titleWidth = display_.textWidth(heading, 1);
+  text(heading, titleX, titleY, 1, ML_DATUM, ink);
+  display_.setFreeFont();
   if (canChoosePower) {
-    const int split = solarBox.x + solarBox.w / 2;
-    display_.setTextSize(1);
-    display_.setFreeFont(&FreeSansBold18pt7b);
-    if (display_.textWidth(heading, 1) + 24 > split - titleX) display_.setFreeFont(&FreeSansBold12pt7b);
-    const int caretX = titleX + display_.textWidth(heading, 1) + 13;
-    text(heading, titleX, titleY, 1, ML_DATUM, ink);
-    display_.setFreeFont();
+    const int caretX = titleX + titleWidth + 13;
     display_.drawLine(caretX - 5, titleY - 2, caretX, titleY + 3, ink);
     display_.drawLine(caretX, titleY + 3, caretX + 5, titleY - 2, ink);
-    const int weatherRight = weatherButton_.right();
     add({solarBox.x + 8, weatherButton_.y, split - solarBox.x - 8, weatherButton_.h}, Action::EditHomePower);
-    weatherButton_.x = split;
-    weatherButton_.w = weatherRight - split;
-  } else {
-    bold(heading, titleX, titleY, ML_DATUM, ink, true);
   }
-  if (hasWeather) {
-    if (showWeatherIcon) {
-      const char *name = kWeather[static_cast<int>(data.weather)].name;
-      if (canChoosePower) {
-        fittedBold(name, {weatherButton_.x + 5, weatherButton_.y, weatherButton_.w - 55, weatherButton_.h}, false, ink);
-      } else {
-        bold(name, weatherButton_.right() - 50, weatherButton_.y + 23, MR_DATUM, ink);
-      }
-      weatherIcon(data.weather, weatherButton_.right() - 45, weatherButton_.y, ink, weatherPaper);
-    } else if (canChoosePower) fittedBold(data.haWeather, inset(weatherButton_, 5), false, ink);
-    else compactBold(data.haWeather, weatherButton_.right(), weatherButton_.y + 23, MR_DATUM, ink);
-    add(weatherButton_, Action::Outlook);
-  } else if (data.categoryEnabled(MappingCategory::Weather)) {
-    compactBold("Weather unavailable", weatherButton_.right(), weatherButton_.y + 23, MR_DATUM, ink);
+  if (weatherEnabled) {
+    display_.drawFastVLine(split, titleY - 15, 31, ink);
+    if (hasWeather) homeWeather(data, showWeatherIcon, ink, weatherPaper);
+    else compactBold("Weather unavailable", weatherButton_.right(), titleY, MR_DATUM, ink);
   }
 
   const Box readings{solarBox.x + 16, solarBox.y + 59, solarBox.w - 32, solarBox.h - 71};
   display_.fillRect(readings.x, readings.y - 5, readings.w, 2, ink);
-  const Box gauge{readings.right() - 130, readings.y + 3, 130, readings.h - 3};
-  if (batteryEnabled) homeBattery(gauge, data, ink == TFT_BLACK ? white() : TFT_BLACK, ink);
+  const Box daily{readings.x, readings.bottom() - 81, readings.w, 81};
+  const Box battery{readings.right() - 136, readings.y + 8, 136, daily.y - readings.y - 16};
+  const Box live{readings.x, battery.y, batteryEnabled ? battery.x - readings.x - 12 : readings.w, battery.h};
+  if (batteryEnabled) homeBattery(battery, data);
 
-  const int left = readings.x;
-  const int right = batteryEnabled ? gauge.x - 14 : readings.right();
   const int primary = gridNow ? gridImport : solarEnabled ? data.solarWatts : absoluteWatts(data.batteryWatts);
   char primaryPower[14];
   formatKilowatts(primaryPower, sizeof(primaryPower), primary);
-  const uint8_t valueFont = display_.textWidth(primaryPower, 8) + display_.textWidth("kW", 4) + 6 <= right - left ? 8 : 6;
-  number(primaryPower, "kW", left, readings.y + 7, ink, valueFont);
+  const uint8_t font = display_.textWidth(primaryPower, 8) + display_.textWidth("kW", 4) + 6 <= live.w ? 8 : 6;
+  number(primaryPower, "kW", live.x, live.y + 10, ink, font);
 
-  const int summaryY = readings.y + 92;
-  struct SummaryRow { const char *label; const char *value; };
-  SummaryRow rows[6];
-  int rowCount = 0;
-  char energy[18];
-  char load[18];
-  char exchange[18];
-  char batteryEnergy[36];
-  char voltage[18];
-  char frequency[18];
+  if (solarEnabled || gridEnabled) {
+    int watts = absoluteWatts(grid);
+    if (grid > 0 && gridExport != kUnavailableReading) watts = gridExport;
+    if (grid < 0 && grid != kUnavailableReading && gridImport != kUnavailableReading) watts = gridImport;
+    homePowerDetails(live, daily, data, gridNow, gridLabel, watts, ink);
+  }
+
+  homeRoomTiles(house, data, view, powerCardAvailable);
+}
+
+void DashboardUi::homeWeather(const DashboardData &data, bool showIcon, uint16_t ink, uint16_t paper) {
+  const int iconX = weatherButton_.right() - 45;
+  const int right = showIcon ? iconX - 8 : weatherButton_.right();
+  const int left = weatherButton_.x + 8;
+  const int y = weatherButton_.y + 23;
+  const char *condition = showIcon ? kWeather[static_cast<int>(data.weather)].name : data.haWeather;
+  const int high = data.homeAssistant ? data.weatherHighTenths : 294;
+  const int low = data.homeAssistant ? data.weatherLowTenths : 259;
+  char range[24] = {};
+  if (high != kUnavailableReading && low != kUnavailableReading) {
+    char highText[10], lowText[10];
+    formatTenths(highText, sizeof(highText), high, "");
+    formatTenths(lowText, sizeof(lowText), low, "");
+    snprintf(range, sizeof(range), "%s/%s  C", highText, lowText);
+  }
+  display_.setTextSize(1);
+  display_.setFreeFont(&FreeSansBold9pt7b);
+  const int rangeWidth = display_.textWidth(range, 1);
+  const bool showRange = range[0] && rangeWidth <= right - left;
+  const bool singleLine = showRange && display_.textWidth(condition, 1) + rangeWidth + 8 <= right - left;
+  const int labelRight = singleLine ? right - rangeWidth - 8 : right;
+  const int labelY = showRange && !singleLine ? y - 10 : y;
+  if (!showRange) {
+    display_.setFreeFont(&FreeSansBold12pt7b);
+    if (display_.textWidth(condition, 1) > right - left) display_.setFreeFont(&FreeSansBold9pt7b);
+  }
+  if (display_.textWidth(condition, 1) <= labelRight - left) {
+    text(condition, labelRight, labelY, 1, MR_DATUM, ink);
+  } else {
+    fittedBold(condition, {left, labelY - 10, labelRight - left, 20}, false, ink);
+  }
+  if (showRange) {
+    const int rangeY = singleLine ? y : y + 11;
+    display_.setFreeFont(&FreeSansBold9pt7b);
+    const int degreeX = right - display_.textWidth(" C", 1);
+    text(range, right, rangeY, 1, MR_DATUM, ink);
+    display_.drawCircle(degreeX, rangeY - 5, 2, ink);
+  }
+  display_.setFreeFont();
+  if (showIcon) weatherIcon(data.weather, iconX, weatherButton_.y, ink, paper);
+  add(weatherButton_, Action::Outlook);
+}
+
+void DashboardUi::powerMetric(Box box, const char *label, const char *value, uint16_t ink) {
+  compactBold(label, box.x, box.y + 11, ML_DATUM, ink);
+  fittedBold(value, {box.x, box.y + 23, box.w, 29}, false, ink);
+}
+
+void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &data, bool gridNow,
+                                   const char *gridLabel, int gridWatts, uint16_t ink) {
+  const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
+  char value[18];
+  const Box meters{live.x, live.bottom() - 59, live.w, 53};
+  display_.drawFastHLine(meters.x, meters.y - 5, meters.w, ink);
   if (gridNow) {
-    formatEnergy(energy, sizeof(energy), data.importTenths);
-    formatTenths(voltage, sizeof(voltage), data.gridVoltageTenths, " V");
-    formatTenths(frequency, sizeof(frequency), data.gridFrequencyTenths, " Hz");
-    rows[rowCount++] = {"Imported today", energy};
-    rows[rowCount++] = {"Grid", nullptr};
-    rows[rowCount++] = {"Voltage", voltage};
-    rows[rowCount++] = {"Frequency", frequency};
-  } else if (solarEnabled) {
-    formatEnergy(energy, sizeof(energy), data.producedTenths);
-    rows[rowCount++] = {"Today", nullptr};
-    rows[rowCount++] = {"Produced", energy};
-    if (batteryEnabled) {
-      char charged[14];
-      char discharged[14];
-      formatTenths(charged, sizeof(charged), data.batteryChargeTenths, "");
-      formatTenths(discharged, sizeof(discharged), data.batteryDischargeTenths, "");
-      snprintf(batteryEnergy, sizeof(batteryEnergy), "%s/%s kWh", charged, discharged);
-      rows[rowCount++] = {"Charge / Discharge", nullptr};
-      rows[rowCount++] = {nullptr, batteryEnergy};
-    }
-    formatWatts(load, sizeof(load), data.loadWatts());
-    rows[rowCount++] = {"Consumption", load};
+    formatTenths(value, sizeof(value), data.gridVoltageTenths, " V");
+    powerMetric(column(meters, 0, 2, 12), "Voltage", value, ink);
+    formatTenths(value, sizeof(value), data.gridFrequencyTenths, " Hz");
+    powerMetric(column(meters, 1, 2, 12), "Frequency", value, ink);
+  } else {
+    formatWatts(value, sizeof(value), data.loadWatts());
+    powerMetric(gridEnabled ? column(meters, 0, 2, 12) : meters, "Load", value, ink);
     if (gridEnabled) {
-      int watts = absoluteWatts(grid);
-      if (grid > 0 && gridExport != kUnavailableReading) watts = gridExport;
-      if (grid < 0 && grid != kUnavailableReading && gridImport != kUnavailableReading) watts = gridImport;
-      formatWatts(exchange, sizeof(exchange), watts);
-      rows[rowCount++] = {gridLabel, exchange};
+      formatWatts(value, sizeof(value), gridWatts);
+      powerMetric(column(meters, 1, 2, 12), gridLabel, value, ink);
     }
   }
 
-  if (rowCount) {
-    const int rowHeight = (readings.bottom() - summaryY - 9) / rowCount;
-    display_.fillRect(left, summaryY, right - left, 2, ink);
-    for (int index = 0; index < rowCount; ++index) {
-      const auto &row = rows[index];
-      const int y = summaryY + index * rowHeight;
-      if (!row.value) {
-        compactBold(row.label, left, y + rowHeight / 2, ML_DATUM, ink);
-        continue;
+  display_.drawFastHLine(daily.x, daily.y, daily.w, ink);
+  bold("Today", daily.x, daily.y + 15, ML_DATUM, ink);
+  const Box totals{daily.x, daily.y + 29, daily.w, 52};
+  const bool showExport = !gridNow && gridEnabled;
+  formatEnergy(value, sizeof(value), gridNow ? data.importTenths : data.producedTenths);
+  powerMetric(showExport ? column(totals, 0, 2, 22) : totals, gridNow ? "Imported" : "Produced", value, ink);
+  if (showExport) {
+    const Box exported = column(totals, 1, 2, 22);
+    display_.drawFastVLine(exported.x - 11, totals.y + 4, 44, ink);
+    formatEnergy(value, sizeof(value), data.exportTenths);
+    powerMetric(exported, "Exported", value, ink);
+  }
+  if (data.categoryEnabled(MappingCategory::Battery)) {
+    const int x = daily.right() - 10;
+    const int y = daily.y + 15;
+    display_.drawLine(x - 5, y - 2, x, y + 3, ink);
+    display_.drawLine(x, y + 3, x + 5, y - 2, ink);
+    add({daily.x, daily.y + 2, daily.w, daily.h - 2}, Action::HomeToday);
+  }
+}
+
+void DashboardUi::homeBattery(Box box, const DashboardData &data) {
+  display_.fillRoundRect(box.x, box.y, box.w, box.h, 6, white());
+  display_.drawRoundRect(box.x, box.y, box.w, box.h, 6, TFT_BLACK);
+  const int center = box.x + box.w / 2;
+  const int top = box.y + std::max(0, (box.h - 152) / 2);
+  compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center, top + 12, MC_DATUM);
+  const Box gauge{box.x + 12, top + 24, box.w - 30, 34};
+  const int soc = data.homeBatterySoc;
+  const int gaugeCenterY = gauge.y + gauge.h / 2;
+  display_.fillRoundRect(gauge.right() - 1, gaugeCenterY - 6, 6, 12, 2, TFT_BLACK);
+  display_.drawRoundRect(gauge.x, gauge.y, gauge.w, gauge.h, 4, TFT_BLACK);
+  display_.drawRoundRect(gauge.x + 1, gauge.y + 1, gauge.w - 2, gauge.h - 2, 3, TFT_BLACK);
+  const Box volume = inset(gauge, 4);
+  const int filled = soc >= 0 && soc <= 100 ? volume.w * soc / 100 : 0;
+  if (filled) display_.fillRect(volume.x, volume.y, filled, volume.h, TFT_BLACK);
+  const int gaugeCenterX = gauge.x + gauge.w / 2;
+  percentage(soc, gaugeCenterX, gaugeCenterY, 4, MC_DATUM, TFT_BLACK);
+  if (filled) {
+    // Draw the same percentage in white inside the filled part of the gauge.
+    display_.setViewport(volume.x, volume.y, filled, volume.h, false);
+    percentage(soc, gaugeCenterX, gaugeCenterY, 4, MC_DATUM, white());
+    display_.resetViewport();
+  }
+  char rate[18];
+  formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
+  fittedBold(rate, {box.x + 4, top + 62, box.w - 8, 25}, false, TFT_BLACK, true);
+
+  auto estimate = batteryEstimate(data);
+  if (estimate.duration[0]) {
+    display_.setTextSize(1);
+    display_.setFreeFont(&FreeSansBold9pt7b);
+    const bool wide = display_.textWidth(estimate.duration, 1) > box.w - 8;
+    display_.setFreeFont();
+    const char *target = nullptr;
+    if (wide) {
+      if (char *split = strstr(estimate.duration, " to ")) {
+        *split = '\0';
+        target = split + 1;
       }
-      if (!row.label) {
-        fittedBold(row.value, {left, y, right - left, rowHeight}, false, ink);
-        continue;
-      }
-      display_.setTextSize(1);
-      display_.setFreeFont(&FreeSansBold12pt7b);
-      const int valueWidth = display_.textWidth(row.value, 1);
-      display_.setFreeFont();
-      fittedBold(row.label, {left, y, right - left - valueWidth - 8, rowHeight}, false, ink);
-      bold(row.value, right, y + rowHeight / 2, MR_DATUM, ink);
+    }
+    compactBold(estimate.duration, center, top + 94, MC_DATUM);
+    if (target) compactBold(target, center, top + 111, MC_DATUM);
+    if (estimate.finishTime[0]) {
+      const int finishY = top + (target ? 132 : 121);
+      bold(estimate.finishTime, center, finishY, MC_DATUM);
+      compactBold(estimate.finishDay[0] ? estimate.finishDay : "Est. finish",
+                  center, top + (target ? 149 : 143), MC_DATUM);
     }
   }
+}
 
-  homeRoomTiles(house, data, view);
+void DashboardUi::homeBatteryToday(const DashboardData &data) {
+  count_ = 0;
+  add({0, 0, width_, height_}, Action::Close, 0, false);
+  const int width = std::min(384, body_.w);
+  const Box dialog{(width_ - width) / 2, (height_ - 136) / 2, width, 136};
+  add(dialog, Action::None, 0, false);
+  display_.fillRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, white());
+  display_.drawRoundRect(dialog.x, dialog.y, dialog.w, dialog.h, 8, TFT_BLACK);
+  const Box inner = inset(dialog, 13);
+  bold("Battery today", inner.x, inner.y + 20, ML_DATUM, TFT_BLACK, true);
+  button({inner.right() - 83, inner.y, 83, 40}, "Close", false, Action::Close);
+  display_.drawFastHLine(inner.x, inner.y + 48, inner.w, TFT_BLACK);
+  const Box totals{inner.x, inner.y + 54, inner.w, 52};
+  char value[18];
+  formatEnergy(value, sizeof(value), data.batteryChargeTenths);
+  powerMetric(column(totals, 0, 2, 16), "Charged", value);
+  formatEnergy(value, sizeof(value), data.batteryDischargeTenths);
+  powerMetric(column(totals, 1, 2, 16), "Discharged", value);
 }
 
 void DashboardUi::homePowerPicker(HomePowerMode mode) {
@@ -656,10 +695,20 @@ void DashboardUi::homePowerPicker(HomePowerMode mode) {
   button({inside.right() - 106, inside.bottom() - 39, 106, 39}, "Cancel", false, Action::Close);
 }
 
-void DashboardUi::homeRoomTiles(Box house, const DashboardData &data, const ViewState &view) {
-  bold("Home Assistant", house.x, house.y + 4, TL_DATUM, TFT_BLACK, true);
-  compactBold(data.homeAssistant ? (data.sampleFeedOnline ? "Live" : "Offline") : "Sample",
-              house.right(), house.y + 21, MR_DATUM);
+void DashboardUi::homeRoomTiles(Box house, const DashboardData &data, const ViewState &view, bool powerCardAvailable) {
+  const char *status = data.homeAssistant ? (data.sampleFeedOnline ? "Live" : "Offline") : "Sample";
+  const Box cue{house.right() - 124, house.y, 124, 42};
+  fittedBold("Home Assistant", {house.x, house.y, cue.x - house.x - 6, cue.h}, portrait_ || view.homeExpanded);
+  compactBold(status, house.right(), house.y + (powerCardAvailable ? 10 : 21), MR_DATUM);
+  if (powerCardAvailable) {
+    const int x = cue.right() - 7;
+    const int y = cue.y + 30;
+    const int sign = view.homeExpanded ? 1 : -1;
+    compactBold(view.homeExpanded ? "Swipe down" : "Swipe up", x - 13, y, MR_DATUM);
+    display_.drawLine(x - 5, y - sign * 2, x, y + sign * 3, TFT_BLACK);
+    display_.drawLine(x, y + sign * 3, x + 5, y - sign * 2, TFT_BLACK);
+    add(cue, Action::HomeExpand, !view.homeExpanded);
+  }
   const auto &tiles = data.homeTiles;
   const auto *room = tiles.room(view.homeRoom);
   homeTilesBox_ = {};
@@ -1488,6 +1537,7 @@ void DashboardUi::paint(const DashboardData &data, const Settings &settings, con
     if (view.modal == Modal::HomeAssistant) homeAssistantPairing(pairing);
     if (view.modal == Modal::HomeRooms) homeRoomPicker(data.homeTiles, view.homeRoom);
     if (view.modal == Modal::HomePower) homePowerPicker(settings.homePowerMode);
+    if (view.modal == Modal::HomeToday) homeBatteryToday(data);
     if (view.modal == Modal::HomeAction) homeConfirmation(data, view);
     if (view.modal == Modal::ConfirmStartCharge || view.modal == Modal::ConfirmStopCharge) {
       chargeConfirmation(data, view.modal == Modal::ConfirmStartCharge);

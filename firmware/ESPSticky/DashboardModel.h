@@ -136,6 +136,8 @@ struct DashboardData {
   int batteryDischargeTenths = 34;
   int gridVoltageTenths = 2314;
   int gridFrequencyTenths = 500;
+  int weatherHighTenths = kUnavailableReading;
+  int weatherLowTenths = kUnavailableReading;
   int evSessionTenths = 74;
   bool evCharging = true;
   bool evPvSurplus = false;
@@ -226,7 +228,7 @@ struct Settings {
   bool sleepChime = true;
 };
 
-enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant, HomeRooms, HomeAction, HomePower };
+enum class Modal : uint8_t { None, Outlook, CurrentLimit, ConfirmStartCharge, ConfirmStopCharge, WifiSetup, StandbyPeriod, StandbyWake, HomeAssistant, HomeRooms, HomeAction, HomePower, HomeToday };
 
 struct HomeAssistantPairView {
   char code[7] = {};

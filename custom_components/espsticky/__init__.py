@@ -31,6 +31,7 @@ from .snapshot import (
     snapshot,
 )
 from .solar_history import SolarHistory
+from .weather_range import WeatherRange
 
 DOMAIN = "espsticky"
 PLATFORMS = (Platform.SENSOR, Platform.BUTTON)
@@ -94,6 +95,7 @@ class Bridge:
         self.recent_commands = {}
         self.controlling = set()
         self.solar_history = SolarHistory()
+        self.weather_range = WeatherRange()
 
     async def start_pairing(self):
         async with self.lock:
@@ -219,6 +221,10 @@ class Bridge:
                     percent = values["battery_target_pct"]
                     fields.append("" if percent is None else str(round(percent * 100)))
                 readings += "battery_eta\t" + "\t".join(fields) + "\n"
+            if request.headers.get("X-Sticky-Weather-Range") == "1" and values["weather_condition"]:
+                if limits := self.weather_range.async_read(hass, mapping["weather"]):
+                    high, low = limits
+                    readings += f"weather_range\t{high}\t{low}\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, rooms)))
@@ -365,6 +371,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     webhook.async_unregister(hass, CONTROL_HOOK)
     bridge = entry.runtime_data
     await bridge.solar_history.async_close()
+    await bridge.weather_range.async_close()
     return True
 
 

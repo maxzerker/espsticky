@@ -33,6 +33,8 @@ Map daily kWh sensors for measured totals. When a daily sensor is unmapped, ESPS
 
 In **ESPSticky → Configure → Entity mapping**, expand **Solar & Load**, **Grid**, **Home Battery**, **Weather**, or **EV Charger**. Search by entity name or ID in the Home Assistant picker. Each result shows the reading and unit from when you opened the form, with the area and device when available.
 
+Map a **Weather** entity to show the condition and today's forecast high and low on Home. ESPSticky uses the entity's daily forecast when both temperatures are available and displays them in Celsius.
+
 In **Grid**, choose **One signed power sensor** or **Separate import and export sensors**. The sign toggle applies to the signed sensor. Map daily import and export sensors in Wh or kWh, plus **Grid voltage** and **Grid frequency**. **Grid now** shows the imported energy total, voltage, and frequency below live grid import. A missing reading appears as `--`.
 
 In **Home Battery**, choose **One signed power sensor** or **Separate charge and discharge sensors**. ESPSticky shows the power fields for the selected source. Map **Battery energy charged today** and **Battery energy discharged today** in Wh or kWh for the daily figures shown under **Solar now**. State of charge and daily energy mappings are available for either source.
