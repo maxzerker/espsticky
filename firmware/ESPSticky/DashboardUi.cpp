@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <algorithm>
 
 namespace {
@@ -65,35 +66,69 @@ const char *direction(int watts, const char *positive, const char *negative) {
   return watts > 0 ? positive : watts < 0 ? negative : "Idle";
 }
 
-bool formatBatteryEstimate(char *value, size_t length, const DashboardData &data) {
+struct BatteryEstimate {
+  char duration[24] = {};
+  char finish[24] = {};
+};
+
+BatteryEstimate batteryEstimate(const DashboardData &data) {
+  BatteryEstimate estimate;
   if (data.homeBatterySoc < 0 || data.homeBatterySoc > 100 ||
-      data.batteryWatts == kUnavailableReading || !data.batteryWatts) return false;
+      data.batteryWatts == kUnavailableReading || !data.batteryWatts) return estimate;
   const bool charging = data.batteryWatts > 0;
   int minutes = data.batteryEtaMinutes;
+  int target = data.batteryTargetHundredths;
   if (!data.homeAssistant) {
     // The sample battery is 10 kWh with an 85% charge target and a 15% reserve.
-    const int remainingWh = 100 * (charging ? 85 - data.homeBatterySoc : data.homeBatterySoc - 15);
+    const int sampleLimit = charging ? 85 : 15;
+    target = sampleLimit * 100;
+    const int remainingWh = 100 * (charging ? sampleLimit - data.homeBatterySoc : data.homeBatterySoc - sampleLimit);
     const int watts = abs(data.batteryWatts);
     minutes = (std::max(0, remainingWh) * 60 + watts / 2) / watts;
   }
-  if (minutes < 0) return false;
+  if (minutes < 0) return estimate;
 
-  const char *target = charging ? "to full" : "to min";
-  if (minutes >= 24 * 60) {
-    snprintf(value, length, "%dd %dh %s", minutes / 1440, minutes / 60 % 24, target);
-  } else if (minutes >= 60) {
-    snprintf(value, length, "%dh %dm %s", minutes / 60, minutes % 60, target);
-  } else {
-    snprintf(value, length, "%dm %s", minutes, target);
+  char targetLabel[12] = {};
+  if (target >= 0) {
+    const int percent = target / 100;
+    const int fraction = target % 100;
+    if (fraction == 0) snprintf(targetLabel, sizeof(targetLabel), " to %d%%", percent);
+    else if (fraction % 10 == 0) snprintf(targetLabel, sizeof(targetLabel), " to %d.%d%%", percent, fraction / 10);
+    else snprintf(targetLabel, sizeof(targetLabel), " to %d.%02d%%", percent, fraction);
   }
-  return true;
+  if (minutes >= 24 * 60) {
+    snprintf(estimate.duration, sizeof(estimate.duration), "%dd %dh%s", minutes / 1440, minutes / 60 % 24, targetLabel);
+  } else if (minutes >= 60) {
+    snprintf(estimate.duration, sizeof(estimate.duration), "%dh %dm%s", minutes / 60, minutes % 60, targetLabel);
+  } else {
+    snprintf(estimate.duration, sizeof(estimate.duration), "%dm%s", minutes, targetLabel);
+  }
+
+  const int32_t measured = data.homeAssistant ? data.batteryEstimateUtcMinute : data.stickyUtcMinute;
+  const int32_t finish = measured + minutes;
+  if (data.stickyUtcMinute <= 0 || measured <= 0 || finish < data.stickyUtcMinute) return estimate;
+
+  constexpr int minutesPerDay = 24 * 60;
+  const int32_t finishLocal = finish + data.stickyUtcOffsetMinutes;
+  const int32_t nowLocal = data.stickyUtcMinute + data.stickyUtcOffsetMinutes;
+  const int daysAway = finishLocal / minutesPerDay - nowLocal / minutesPerDay;
+  const time_t time = static_cast<time_t>(finishLocal) * 60;
+  struct tm local{};
+  if (gmtime_r(&time, &local)) {
+    const char *format = daysAway == 0 ? "at %H:%M" : daysAway == 1 ? "%H:%M tomorrow" : "%d/%m/%y %H:%M";
+    strftime(estimate.finish, sizeof(estimate.finish), format, &local);
+  }
+  return estimate;
 }
 
 void drawVerticalBatteryEstimate(Seeed_GFX &display, const char *value, int x, int centerY, uint16_t ink) {
   const auto &font = FreeSansBold9pt7b;
   int width = 0;
   for (const char *letter = value; *letter; ++letter) width += font.glyph[*letter - font.first].xAdvance;
-  int penY = centerY + width / 2;
+  // Keep long estimates between the battery status and percentage.
+  const int span = std::min(width, 144);
+  const int startY = centerY + span / 2;
+  int advance = 0;
   // Map the glyph pixels bottom-to-top without changing the display or touch rotation.
   for (const char *letter = value; *letter; ++letter) {
     const auto &glyph = font.glyph[*letter - font.first];
@@ -101,11 +136,12 @@ void drawVerticalBatteryEstimate(Seeed_GFX &display, const char *value, int x, i
       for (int column = 0; column < glyph.width; ++column) {
         const int bit = row * glyph.width + column;
         if (font.bitmap[glyph.bitmapOffset + bit / 8] & (0x80 >> (bit % 8))) {
-          display.drawPixel(x + glyph.yOffset + row, penY - glyph.xOffset - column, ink);
+          const int along = advance + glyph.xOffset + column;
+          display.drawPixel(x + glyph.yOffset + row, startY - along * span / width, ink);
         }
       }
     }
-    penY -= glyph.xAdvance;
+    advance += glyph.xAdvance;
   }
 }
 
@@ -300,9 +336,13 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, 
       display_.drawFastHLine(volume.right() - 5, y, 5, y >= volume.bottom() - filled ? paper : ink);
     }
     percentage(data.homeBatterySoc, cx, gauge.bottom() + 26, 4, MC_DATUM, ink);
-    char estimate[24];
-    if (formatBatteryEstimate(estimate, sizeof(estimate), data)) {
-      drawVerticalBatteryEstimate(display_, estimate, gauge.x - 8, gauge.y + gauge.h / 2, ink);
+    const auto estimate = batteryEstimate(data);
+    const int centerY = gauge.y + gauge.h / 2;
+    if (estimate.duration[0]) {
+      drawVerticalBatteryEstimate(display_, estimate.duration, gauge.x - 8, centerY, ink);
+    }
+    if (estimate.finish[0]) {
+      drawVerticalBatteryEstimate(display_, estimate.finish, gauge.right() + 23, centerY, ink);
     }
   } else bold("SOC --", cx, gauge.y + gauge.h / 2, MC_DATUM, ink);
   char rate[18];
@@ -866,9 +906,13 @@ void DashboardUi::flow(Box area, const DashboardData &data) {
         batteryIcon(data.homeBatterySoc, iconX, textY - 10, 40, TFT_BLACK, white());
         percentage(data.homeBatterySoc, iconX + 48, textY, 4, ML_DATUM, TFT_BLACK);
       } else compactBold("SOC --", iconX, textY, ML_DATUM);
-      char estimate[24];
-      if (formatBatteryEstimate(estimate, sizeof(estimate), data)) {
-        compactBold(estimate, x, mid + 16, ML_DATUM);
+      const auto estimate = batteryEstimate(data);
+      if (estimate.finish[0]) {
+        char label[52];
+        snprintf(label, sizeof(label), "%s  |  %s", estimate.duration, estimate.finish);
+        compactBold(label, x, mid + 16, ML_DATUM);
+      } else if (estimate.duration[0]) {
+        compactBold(estimate.duration, x, mid + 16, ML_DATUM);
       }
     }
     if (++row < visible) display_.drawFastHLine(x, y + row * rowHeight, area.right() - x, TFT_BLACK);

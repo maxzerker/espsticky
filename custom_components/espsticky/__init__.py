@@ -214,7 +214,11 @@ class Bridge:
                 fields = "\t".join(format_wire_number(values[key]) for key in POWER_DETAIL_FIELDS)
                 readings += f"power_details\t{fields}\n"
             if request.headers.get("X-Sticky-Battery-ETA") == "1":
-                readings += f"battery_eta\t{format_wire_number(values['battery_eta_minutes'])}\n"
+                fields = [format_wire_number(values["battery_eta_minutes"])]
+                if request.headers.get("X-Sticky-Battery-Target") == "1":
+                    percent = values["battery_target_pct"]
+                    fields.append("" if percent is None else str(round(percent * 100)))
+                readings += "battery_eta\t" + "\t".join(fields) + "\n"
             sections = [("readings", readings)]
             if request.headers.get("X-Sticky-Rooms") == "1":
                 sections.append(("rooms", encode_rooms(hass, rooms)))

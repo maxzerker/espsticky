@@ -328,6 +328,7 @@ bool fetchHomeAssistant(DashboardData &data, const NetworkSettings &network, boo
   request.addHeader("X-Sticky-Grid-Import-Today", "1");
   request.addHeader("X-Sticky-Power-Details", "1");
   request.addHeader("X-Sticky-Battery-ETA", "1");
+  request.addHeader("X-Sticky-Battery-Target", "1");
   request.addHeader("X-Sticky-Commands", "1");
   if (solarHistory) request.addHeader("X-Sticky-Solar-History", "1");
   auto addIdentifier = [&](const char *header, uint64_t revision) {
@@ -362,6 +363,8 @@ bool fetchHomeAssistant(DashboardData &data, const NetworkSettings &network, boo
   }
   const uint64_t beep = parseHomeAssistantIdentifier(request.header(kHaBeepHeader).c_str());
   data.haPendingBeep = beep != data.haBeepAck ? beep : 0;
+  // Anchor the estimate at the successful fetch, including an unchanged (204) snapshot.
+  data.batteryEstimateUtcMinute = data.batteryEtaMinutes >= 0 ? data.stickyUtcMinute : 0;
   return true;
 }
 

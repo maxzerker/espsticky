@@ -137,6 +137,7 @@ void resetReadings(DashboardData &data) {
   data.haGrid = data.haTotalLoad = data.haImport = data.haExport = kUnavailableReading;
   data.haEvPower = data.haEvCurrentTenths = kUnavailableReading;
   data.homeBatterySoc = data.batteryEtaMinutes = data.haEvCharging = -1;
+  data.batteryTargetHundredths = -1;
   data.haEvStatus[0] = data.haEvMode[0] = data.haWeather[0] = '\0';
   data.haWeatherIcon = false;
   data.haCategories = kAllMappingCategories;
@@ -178,10 +179,14 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
   }
   constexpr char batteryEtaTag[] = "battery_eta\t";
   if (strncmp(body, batteryEtaTag, sizeof(batteryEtaTag) - 1) == 0) {
-    const char *line = takeField(body, '\n');
+    char *line = takeField(body, '\n');
     if (!line) return false;
-    const char *value = line + sizeof(batteryEtaTag) - 1;
-    if (*value && !readCount(value, 1000000, result.batteryEtaMinutes)) return false;
+    char *value = line + sizeof(batteryEtaTag) - 1;
+    const char *minutes = takeField(value, '\t');
+    if (!minutes) minutes = value;
+    else if (*value && !readCount(value, 10000, result.batteryTargetHundredths)) return false;
+    if (*minutes && !readCount(minutes, 1000000, result.batteryEtaMinutes)) return false;
+    if (result.batteryTargetHundredths >= 0 && result.batteryEtaMinutes < 0) return false;
   }
   constexpr uint8_t historyFlags = static_cast<uint8_t>(MappingCategory::SolarLoad) | static_cast<uint8_t>(MappingCategory::Grid);
   if (((previousCategories ^ result.haCategories) & historyFlags) != 0) {

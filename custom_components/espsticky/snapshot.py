@@ -159,14 +159,14 @@ def manual_battery_limit_pct(mapping, field, capacity):
     return None
 
 
-def battery_eta_minutes(states, mapping, soc, watts):
-    """Estimate time to the active battery limit at the measured power."""
+def battery_estimate(states, mapping, soc, watts):
+    """Return the minutes and target percentage for the active battery limit."""
     if soc is None or watts is None or abs(watts) < 1:
-        return None
+        return None, None
 
     capacity = battery_capacity_kwh(states, mapping)
     if not capacity:
-        return None
+        return None, None
 
     def limit_energy(key):
         if entity_id := mapping.get(key):
@@ -181,17 +181,17 @@ def battery_eta_minutes(states, mapping, soc, watts):
     upper = limit_energy("battery_upper_limit")
     lower = limit_energy("battery_lower_limit")
     if upper is not None and lower is not None and lower >= upper:
-        return None
+        return None, None
     target = upper if watts > 0 else lower
     if target is None or target > capacity:
-        return None
+        return None, None
 
     stored = capacity * (soc / 100)
     remaining = round(target - stored if watts > 0 else stored - target, 6)
-    if remaining <= 0:
-        return 0
-    minutes = max(1, round(remaining * 60_000 / abs(watts)))
-    return minutes if minutes <= MAX_BATTERY_ETA_MINUTES else None
+    minutes = 0 if remaining <= 0 else max(1, round(remaining * 60_000 / abs(watts)))
+    if minutes > MAX_BATTERY_ETA_MINUTES:
+        return None, None
+    return minutes, round(100 * (target / capacity), WIRE_DECIMAL_PLACES)
 
 
 def snapshot(states, mapping):
@@ -236,6 +236,7 @@ def snapshot(states, mapping):
         if charge is not None and discharge is not None:
             battery = charge - discharge
     battery_soc = quantity("battery_soc", SOC, limit=100, non_negative=True)
+    battery_eta, battery_target = battery_estimate(states, mapping, battery_soc, battery)
     charging = text("ev_charging")
     return {
         "schema_version": 1,
@@ -250,7 +251,8 @@ def snapshot(states, mapping):
         "grid_frequency_hz": quantity("grid_frequency", FREQUENCY, non_negative=True),
         "battery_soc_pct": battery_soc,
         "battery_w": battery,
-        "battery_eta_minutes": battery_eta_minutes(states, mapping, battery_soc, battery),
+        "battery_eta_minutes": battery_eta,
+        "battery_target_pct": battery_target,
         "battery_charge_today_kwh": quantity("battery_charge_today_energy", ENERGY, non_negative=True),
         "battery_discharge_today_kwh": quantity("battery_discharge_today_energy", ENERGY, non_negative=True),
         "weather_condition": text("weather"),

@@ -742,8 +742,12 @@ void readStickyClock(uint32_t now) {
                      makeRtcTime(clock, 2000 + fromBcd(time[6]), fromBcd(time[5] & 0x1F),
                                  fromBcd(time[3] & 0x3F), fromBcd(time[2] & 0x3F),
                                  fromBcd(time[1] & 0x7F), fromBcd(time[0] & 0x7F));
+  data.stickyUtcMinute = 0;
+  data.stickyUtcOffsetMinutes = rtcOffsetMinutes;
   if (valid) {
-    const time_t local = mktime(&clock) + rtcOffsetMinutes * 60;
+    const time_t utc = mktime(&clock);
+    data.stickyUtcMinute = utc / 60;
+    const time_t local = utc + rtcOffsetMinutes * 60;
     struct tm localClock{};
     gmtime_r(&local, &localClock);
     strftime(label, sizeof(label), "%a, %d/%m/%Y %H:%M", &localClock);
@@ -831,6 +835,8 @@ void pollUsbCommands(uint32_t now) {
     }
     if (written) {
       Serial1.println("Sticky RTC set from USB");
+      data.batteryEstimateUtcMinute = 0;
+      if (data.homeAssistant) nextSampleSync = now;
       readStickyClock(now);
     } else {
       Serial1.println("Could not set the Sticky RTC");
