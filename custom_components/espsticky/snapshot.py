@@ -9,11 +9,12 @@ FREQUENCY = {"Hz": 1, "kHz": 1000}
 CURRENT = {"A": 1, "mA": 0.001}
 SOC = {"%": 1}
 BATTERY_LIMIT_UNITS = {**ENERGY, **SOC}
-BATTERY_ESTIMATE_FIELDS = ("battery_capacity", "battery_upper_limit", "battery_lower_limit")
+BATTERY_ESTIMATE_FIELDS = ("battery_capacity", "battery_upper_limit", "battery_lower_limit", "battery_backup_limit")
 BATTERY_MANUAL_FIELDS = {
     "battery_capacity_kwh": ("kWh", 1_000_000),
     "battery_upper_limit_pct": ("%", 100),
     "battery_lower_limit_pct": ("%", 100),
+    "battery_backup_limit_pct": ("%", 100),
 }
 LEGACY_BATTERY_LIMIT_FIELDS = {
     "battery_upper_limit_pct": "battery_upper_limit_kwh",
@@ -37,7 +38,8 @@ MAPPING_CATEGORIES = {
     "battery": ("battery_soc", BATTERY_POWER_SOURCE, "battery_power", "battery_positive_discharge",
                 "battery_charge_power", "battery_discharge_power", "battery_charge_today_energy",
                 "battery_discharge_today_energy", "battery_capacity", "battery_capacity_kwh",
-                "battery_upper_limit", "battery_upper_limit_pct", "battery_lower_limit", "battery_lower_limit_pct"),
+                "battery_upper_limit", "battery_upper_limit_pct", "battery_lower_limit", "battery_lower_limit_pct",
+                "battery_grid_status", "battery_grid_outage_on", "battery_backup_limit", "battery_backup_limit_pct"),
     "weather": ("weather",),
     "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
 }
@@ -64,6 +66,7 @@ ENTITY_DOMAINS = {
     "battery_discharge_power": ["sensor"],
     "battery_charge_today_energy": ["sensor"],
     "battery_discharge_today_energy": ["sensor"],
+    "battery_grid_status": ["binary_sensor", "input_boolean"],
     **dict.fromkeys(BATTERY_ESTIMATE_FIELDS, ["sensor", "number", "input_number"]),
     "weather": ["weather"],
     "ev_power": ["sensor"],
@@ -90,6 +93,7 @@ ENTITY_UNITS = {
     "battery_capacity": ENERGY,
     "battery_upper_limit": BATTERY_LIMIT_UNITS,
     "battery_lower_limit": BATTERY_LIMIT_UNITS,
+    "battery_backup_limit": BATTERY_LIMIT_UNITS,
 }
 
 
@@ -153,7 +157,8 @@ def manual_battery_limit_pct(mapping, field, capacity):
     if field in mapping:
         value = mapping[field]
         return value if isinstance(value, (int, float)) and 0 <= value <= 100 else None
-    legacy = mapping.get(LEGACY_BATTERY_LIMIT_FIELDS[field])
+    legacy_key = LEGACY_BATTERY_LIMIT_FIELDS.get(field)
+    legacy = mapping.get(legacy_key) if legacy_key else None
     if capacity and isinstance(legacy, (int, float)) and 0 <= legacy <= capacity:
         return 100 * (legacy / capacity)
     return None
@@ -178,8 +183,16 @@ def battery_estimate(states, mapping, soc, watts):
             percent = manual_battery_limit_pct(mapping, f"{key}_pct", capacity)
         return capacity * (percent / 100) if percent is not None else None
 
+    lower_key = "battery_lower_limit"
+    if watts < 0 and (grid_entity := mapping.get("battery_grid_status")):
+        grid = states.get(grid_entity)
+        if grid is None or grid.state not in ("on", "off"):
+            return None, None
+        if (grid.state == "on") == mapping.get("battery_grid_outage_on", False):
+            lower_key = "battery_backup_limit"
+
     upper = limit_energy("battery_upper_limit")
-    lower = limit_energy("battery_lower_limit")
+    lower = limit_energy(lower_key)
     if upper is not None and lower is not None and lower >= upper:
         return None, None
     target = upper if watts > 0 else lower

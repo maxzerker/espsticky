@@ -54,8 +54,12 @@
               "battery_capacity_kwh": "Manual battery capacity",
               "battery_upper_limit": "Upper charge limit sensor",
               "battery_upper_limit_pct": "Manual upper charge limit",
-              "battery_lower_limit": "Lower discharge limit sensor",
-              "battery_lower_limit_pct": "Manual lower discharge limit"
+              "battery_lower_limit": "Grid-connected discharge limit sensor",
+              "battery_lower_limit_pct": "Manual grid-connected discharge limit",
+              "battery_grid_status": "Grid-status binary sensor",
+              "battery_grid_outage_on": "On means grid outage",
+              "battery_backup_limit": "Backup discharge cutoff sensor",
+              "battery_backup_limit_pct": "Manual backup discharge cutoff"
             },
             "data_description": {
               "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging.",
@@ -63,8 +67,12 @@
               "battery_capacity_kwh": "Enter the capacity in kWh when no capacity sensor is selected.",
               "battery_upper_limit": "The charging target for the time estimate. The sensor can report %, Wh, or kWh.",
               "battery_upper_limit_pct": "Enter the charge target as a percentage when no upper limit sensor is selected.",
-              "battery_lower_limit": "The discharge reserve for the time estimate. The sensor can report %, Wh, or kWh.",
-              "battery_lower_limit_pct": "Enter the discharge reserve as a percentage when no lower limit sensor is selected. Use 0 only if the battery can discharge to 0%."
+              "battery_lower_limit": "The usual discharge reserve while the grid is available. The sensor can report %, Wh, or kWh.",
+              "battery_lower_limit_pct": "Enter the usual discharge reserve as a percentage when no sensor is selected.",
+              "battery_grid_status": "Select the on/off entity that reports whether utility power is available. ESPSticky uses it to switch discharge limits.",
+              "battery_grid_outage_on": "Turn this on if your entity is on during an outage. Leave it off if the entity is on when the grid is available.",
+              "battery_backup_limit": "The discharge cutoff used while utility power is out. The sensor can report %, Wh, or kWh.",
+              "battery_backup_limit_pct": "Enter the outage cutoff as a percentage when no backup cutoff sensor is selected."
             }
           },
           "weather": {
@@ -208,8 +216,12 @@
               "battery_capacity_kwh": "Manual battery capacity",
               "battery_upper_limit": "Upper charge limit sensor",
               "battery_upper_limit_pct": "Manual upper charge limit",
-              "battery_lower_limit": "Lower discharge limit sensor",
-              "battery_lower_limit_pct": "Manual lower discharge limit"
+              "battery_lower_limit": "Grid-connected discharge limit sensor",
+              "battery_lower_limit_pct": "Manual grid-connected discharge limit",
+              "battery_grid_status": "Grid-status binary sensor",
+              "battery_grid_outage_on": "On means grid outage",
+              "battery_backup_limit": "Backup discharge cutoff sensor",
+              "battery_backup_limit_pct": "Manual backup discharge cutoff"
             },
             "data_description": {
               "battery_positive_discharge": "Turn this on if the signed reading is positive while the battery discharges. Leave it off if the reading is positive while charging.",
@@ -217,8 +229,12 @@
               "battery_capacity_kwh": "Enter the capacity in kWh when no capacity sensor is selected.",
               "battery_upper_limit": "The charging target for the time estimate. The sensor can report %, Wh, or kWh.",
               "battery_upper_limit_pct": "Enter the charge target as a percentage when no upper limit sensor is selected.",
-              "battery_lower_limit": "The discharge reserve for the time estimate. The sensor can report %, Wh, or kWh.",
-              "battery_lower_limit_pct": "Enter the discharge reserve as a percentage when no lower limit sensor is selected. Use 0 only if the battery can discharge to 0%."
+              "battery_lower_limit": "The usual discharge reserve while the grid is available. The sensor can report %, Wh, or kWh.",
+              "battery_lower_limit_pct": "Enter the usual discharge reserve as a percentage when no sensor is selected.",
+              "battery_grid_status": "Select the on/off entity that reports whether utility power is available. ESPSticky uses it to switch discharge limits.",
+              "battery_grid_outage_on": "Turn this on if your entity is on during an outage. Leave it off if the entity is on when the grid is available.",
+              "battery_backup_limit": "The discharge cutoff used while utility power is out. The sensor can report %, Wh, or kWh.",
+              "battery_backup_limit_pct": "Enter the outage cutoff as a percentage when no backup cutoff sensor is selected."
             }
           },
           "weather": {

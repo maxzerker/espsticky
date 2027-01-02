@@ -152,7 +152,7 @@ def mapping_schema(hass, current):
                                      description={"suggested_value": selected} if selected else {}),
             ReadingPicker(options),
         )
-    for key in ("grid_positive_import", "battery_positive_discharge"):
+    for key in ("grid_positive_import", "battery_positive_discharge", "battery_grid_outage_on"):
         fields[key] = (data_entry_flow.Optional(key, default=current.get(key, False), visible=conditions[key]),
                        selector.BooleanSelector())
     capacity = battery_capacity_kwh(hass.states, current)
