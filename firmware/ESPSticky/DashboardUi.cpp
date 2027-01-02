@@ -605,10 +605,13 @@ void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &dat
 }
 
 void DashboardUi::homeBattery(Box box, const DashboardData &data) {
-  display_.fillRoundRect(box.x, box.y, box.w, box.h, 6, white());
-  display_.drawRoundRect(box.x, box.y, box.w, box.h, 6, TFT_BLACK);
   const int center = box.x + box.w / 2;
   const int top = box.y + std::max(0, (box.h - 152) / 2);
+  const Box rateBox{box.x + 4, top + 62, box.w - 8, 25};
+  auto estimate = batteryEstimate(data);
+  if (!estimate.duration[0]) box.h = std::min(box.h, rateBox.bottom() + 8 - box.y);
+  display_.fillRoundRect(box.x, box.y, box.w, box.h, 6, white());
+  display_.drawRoundRect(box.x, box.y, box.w, box.h, 6, TFT_BLACK);
   compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center, top + 12, MC_DATUM);
   const Box gauge{box.x + 12, top + 24, box.w - 30, 34};
   const int soc = data.homeBatterySoc;
@@ -629,9 +632,8 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data) {
   }
   char rate[18];
   formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
-  fittedBold(rate, {box.x + 4, top + 62, box.w - 8, 25}, false, TFT_BLACK, true);
+  fittedBold(rate, rateBox, false, TFT_BLACK, true);
 
-  auto estimate = batteryEstimate(data);
   if (estimate.duration[0]) {
     display_.setTextSize(1);
     display_.setFreeFont(&FreeSansBold9pt7b);
