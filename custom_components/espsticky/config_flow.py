@@ -12,10 +12,13 @@ from homeassistant.helpers import area_registry, device_registry, entity_registr
 from . import DOMAIN, current_mapping
 from .rooms import CONTROL_DOMAINS, MAX_ROOMS, MAX_TILES, SENSOR_DOMAINS, configured_rooms, registered_entity_label
 from .snapshot import (
+    BATTERY_GRID_DETECTION,
     BATTERY_MANUAL_FIELDS,
     BATTERY_POWER_SOURCE,
     ENTITY_DOMAINS,
     ENTITY_UNITS,
+    GRID_DETECTION_FIELDS,
+    GRID_MINIMUMS,
     GRID_POWER_SOURCE,
     LEGACY_BATTERY_LIMIT_FIELDS,
     MAPPING_CATEGORIES,
@@ -132,6 +135,18 @@ def mapping_schema(hass, current):
         for mode, keys in (("signed", signed_fields), ("separate", separate_fields)):
             for key in keys:
                 conditions[key].append({"field": source_key, "operator": "in", "value": [mode, "combined"]})
+    fields[BATTERY_GRID_DETECTION] = (
+        data_entry_flow.Optional(BATTERY_GRID_DETECTION, default=current.get(BATTERY_GRID_DETECTION, "binary"),
+                                 visible=conditions[BATTERY_GRID_DETECTION]),
+        selector.SelectSelector(selector.SelectSelectorConfig(mode=selector.SelectSelectorMode.LIST, options=[
+            {"value": "binary", "label": "Grid-status binary sensor"},
+            {"value": "measurements", "label": "Grid voltage or frequency"},
+            {"value": "alarm", "label": "Inverter alarm state"},
+        ])),
+    )
+    for source, keys in GRID_DETECTION_FIELDS.items():
+        for key in keys:
+            conditions[key].append({"field": BATTERY_GRID_DETECTION, "value": source})
     for key, domains in ENTITY_DOMAINS.items():
         units = ENTITY_UNITS.get(key)
         group = (tuple(domains), tuple(units or ()))
@@ -156,7 +171,8 @@ def mapping_schema(hass, current):
         fields[key] = (data_entry_flow.Optional(key, default=current.get(key, False), visible=conditions[key]),
                        selector.BooleanSelector())
     capacity = battery_capacity_kwh(hass.states, current)
-    for key, (unit, maximum) in BATTERY_MANUAL_FIELDS.items():
+    threshold_fields = {key: (unit, maximum) for key, (_, _, unit, maximum) in GRID_MINIMUMS.items()}
+    for key, (unit, maximum) in (BATTERY_MANUAL_FIELDS | threshold_fields).items():
         selected = current.get(key)
         if selected is None and key in LEGACY_BATTERY_LIMIT_FIELDS:
             percent = manual_battery_limit_pct(current, key, capacity)
@@ -169,6 +185,12 @@ def mapping_schema(hass, current):
                 min=0, max=maximum, step=0.01, mode=selector.NumberSelectorMode.BOX, unit_of_measurement=unit,
             )),
         )
+    alarm_states = current.get("battery_grid_alarm_states")
+    fields["battery_grid_alarm_states"] = (
+        data_entry_flow.Optional("battery_grid_alarm_states", visible=conditions["battery_grid_alarm_states"],
+                                 description={"suggested_value": alarm_states} if alarm_states else {}),
+        selector.TextSelector(),
+    )
     categories = {}
     for category, keys in MAPPING_CATEGORIES.items():
         enabled = f"{category}_enabled"
@@ -182,8 +204,14 @@ def update_mapping(current, changes, states):
     mapping = dict(current)
     battery = changes.get("battery", {})
     if battery.get("battery_enabled"):
-        # A cleared optional number input is omitted from the enabled battery section.
-        for key in BATTERY_MANUAL_FIELDS:
+        # The form omits cleared visible inputs. Keep settings for the inactive detection modes.
+        clearable = tuple(BATTERY_MANUAL_FIELDS)
+        detection = battery.get(BATTERY_GRID_DETECTION, current.get(BATTERY_GRID_DETECTION, "binary"))
+        if detection == "measurements":
+            clearable += tuple(GRID_MINIMUMS)
+        elif detection == "alarm":
+            clearable += ("battery_grid_alarm_states",)
+        for key in clearable:
             if key not in battery:
                 mapping.pop(key, None)
         capacity = battery_capacity_kwh(states, current)

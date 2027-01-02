@@ -41,7 +41,11 @@ In **Home Battery**, choose **One signed power sensor** or **Separate charge and
 
 For time estimates on **Home** and **Solar → Power flow**, configure **Battery capacity**, **Upper charge limit**, and **Grid-connected discharge limit** in **Home Battery**. Enter manual capacity in kWh and manual limits as percentages from 0 to 100. For example, enter `90` for a 90% charge target and `27` for a 27% reserve. Capacity entities report Wh or kWh. Limit entities can report %, Wh, or kWh. An estimate needs a current state of charge, battery power, capacity, and the limit for the active direction. It assumes the current power stays steady.
 
-For backup operation, map the **Grid-status binary sensor** and choose whether **On means grid outage**. Set the **Backup discharge cutoff** from a sensor or enter it as a manual percentage. During an outage, the discharge estimate uses that cutoff and the measured battery power. It is hidden if the mapped grid status is unavailable or the active cutoff has no reading.
+For backup operation, set **Grid outage detection** and choose a **Backup discharge cutoff** from a sensor or enter a manual percentage. During an outage, the estimate uses that cutoff and the measured battery power. The estimate is hidden when the active cutoff or the grid state is unknown.
+
+- **Grid-status binary sensor** uses an on/off entity and the **On means grid outage** setting.
+- **Grid voltage or frequency** reads the utility-side measurements mapped under **Grid**. Set a minimum for either measurement or both. Any reported value below its minimum indicates an outage. To confirm grid availability, every measurement with a configured minimum must be available and at or above it.
+- **Inverter alarm state** matches the current alarm sensor against a comma-separated list of exact outage states or codes, ignoring case and surrounding spaces. Use the values reported by your inverter in Home Assistant.
 
 Each mapping category can be disabled and re-enabled with its sensor selections saved. Enabled readings that are unavailable show `--`. When weather is unavailable, the Solar card uses its neutral background and shows **Weather unavailable**. Disabling Weather hides the weather label, icon, and outlook.
 

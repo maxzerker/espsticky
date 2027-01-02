@@ -24,6 +24,16 @@ MAX_BATTERY_ETA_MINUTES = 1_000_000
 WIRE_DECIMAL_PLACES = 2
 GRID_POWER_SOURCE = "grid_power_source"
 BATTERY_POWER_SOURCE = "battery_power_source"
+BATTERY_GRID_DETECTION = "battery_grid_detection"
+GRID_MINIMUMS = {
+    "battery_grid_min_voltage": ("grid_voltage", VOLTAGE, "V", 1_000),
+    "battery_grid_min_frequency": ("grid_frequency", FREQUENCY, "Hz", 200),
+}
+GRID_DETECTION_FIELDS = {
+    "binary": ("battery_grid_status", "battery_grid_outage_on"),
+    "measurements": tuple(GRID_MINIMUMS),
+    "alarm": ("battery_grid_alarm", "battery_grid_alarm_states"),
+}
 POWER_SOURCE_FIELDS = {
     GRID_POWER_SOURCE: (("grid_power", "grid_positive_import"), ("grid_import_power", "grid_export_power")),
     BATTERY_POWER_SOURCE: (("battery_power", "battery_positive_discharge"),
@@ -39,7 +49,9 @@ MAPPING_CATEGORIES = {
                 "battery_charge_power", "battery_discharge_power", "battery_charge_today_energy",
                 "battery_discharge_today_energy", "battery_capacity", "battery_capacity_kwh",
                 "battery_upper_limit", "battery_upper_limit_pct", "battery_lower_limit", "battery_lower_limit_pct",
-                "battery_grid_status", "battery_grid_outage_on", "battery_backup_limit", "battery_backup_limit_pct"),
+                BATTERY_GRID_DETECTION, "battery_grid_status", "battery_grid_outage_on",
+                "battery_grid_min_voltage", "battery_grid_min_frequency", "battery_grid_alarm", "battery_grid_alarm_states",
+                "battery_backup_limit", "battery_backup_limit_pct"),
     "weather": ("weather",),
     "ev_charger": ("ev_power", "ev_status", "ev_charging", "ev_mode", "ev_current_limit", "ev_session_energy"),
 }
@@ -67,6 +79,7 @@ ENTITY_DOMAINS = {
     "battery_charge_today_energy": ["sensor"],
     "battery_discharge_today_energy": ["sensor"],
     "battery_grid_status": ["binary_sensor", "input_boolean"],
+    "battery_grid_alarm": ["sensor", "input_text"],
     **dict.fromkeys(BATTERY_ESTIMATE_FIELDS, ["sensor", "number", "input_number"]),
     "weather": ["weather"],
     "ev_power": ["sensor"],
@@ -164,6 +177,42 @@ def manual_battery_limit_pct(mapping, field, capacity):
     return None
 
 
+def battery_grid_outage(states, mapping):
+    """Return whether grid readings indicate an outage, or None if unknown."""
+    source = mapping.get(BATTERY_GRID_DETECTION, "binary")
+    if source == "binary":
+        entity_id = mapping.get("battery_grid_status")
+        if not entity_id:
+            return False
+        grid = states.get(entity_id)
+        if grid is None or grid.state not in ("on", "off"):
+            return None
+        return (grid.state == "on") == mapping.get("battery_grid_outage_on", False)
+    if source == "alarm":
+        entity_id = mapping.get("battery_grid_alarm")
+        alarm = states.get(entity_id) if entity_id else None
+        configured = mapping.get("battery_grid_alarm_states") or ""
+        outage_states = {value.strip().casefold() for value in configured.split(",") if value.strip()}
+        if alarm is None or alarm.state in ("unavailable", "unknown") or not outage_states:
+            return None
+        return alarm.state.strip().casefold() in outage_states
+    if source != "measurements":
+        return None
+
+    readings = []
+    for field, (entity_key, units, _, maximum) in GRID_MINIMUMS.items():
+        minimum = mapping.get(field)
+        if not isinstance(minimum, (int, float)) or not 0 < minimum <= maximum:
+            continue
+        entity_id = mapping.get(entity_key)
+        state = states.get(entity_id) if entity_id else None
+        value = state_quantity(state, units, non_negative=True)
+        if value is not None and value < minimum:
+            return True
+        readings.append(value)
+    return False if readings and None not in readings else None
+
+
 def battery_estimate(states, mapping, soc, watts):
     """Return the minutes and target percentage for the active battery limit."""
     if soc is None or watts is None or abs(watts) < 1:
@@ -184,11 +233,11 @@ def battery_estimate(states, mapping, soc, watts):
         return capacity * (percent / 100) if percent is not None else None
 
     lower_key = "battery_lower_limit"
-    if watts < 0 and (grid_entity := mapping.get("battery_grid_status")):
-        grid = states.get(grid_entity)
-        if grid is None or grid.state not in ("on", "off"):
+    if watts < 0:
+        outage = battery_grid_outage(states, mapping)
+        if outage is None:
             return None, None
-        if (grid.state == "on") == mapping.get("battery_grid_outage_on", False):
+        if outage:
             lower_key = "battery_backup_limit"
 
     upper = limit_energy("battery_upper_limit")
