@@ -230,16 +230,9 @@ bool parseReadingsSection(char *&body, DashboardData &result) {
     for (const char *c = fields[label.field]; *c; ++c) if (*c < ' ' || *c > '~') return false;
     memcpy(label.target, fields[label.field], length + 1);
   }
-  struct Condition { const char *name; Weather icon; };
-  constexpr Condition conditions[] = {
-      {"sunny", Weather::Sunny}, {"partlycloudy", Weather::PartlyCloudy}, {"cloudy", Weather::Cloudy},
-      {"light-rain", Weather::LightRain}, {"rainy", Weather::Rain}, {"pouring", Weather::Rain},
-      {"lightning", Weather::Thunder}, {"lightning-rainy", Weather::Thunder}, {"fog", Weather::Fog},
-      {"snowy", Weather::Snow}, {"snowy-rainy", Weather::Snow},
-  };
-  for (const auto &condition : conditions) {
-    if (strcmp(result.haWeather, condition.name) != 0) continue;
-    result.weather = condition.icon;
+  for (uint8_t index = 0; index < static_cast<uint8_t>(Weather::Count); ++index) {
+    if (strcmp(result.haWeather, kWeather[index].condition) != 0) continue;
+    result.weather = static_cast<Weather>(index);
     result.haWeatherIcon = true;
     break;
   }

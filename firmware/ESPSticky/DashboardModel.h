@@ -11,11 +11,15 @@ enum class History : uint8_t { Production, Load, Export };
 enum class Rotation : uint8_t { Degrees0, Degrees90, Degrees180, Degrees270, Auto };
 enum class DisplayMode : uint8_t { Monochrome, Fast, Gray4 };
 enum class StandbyWake : uint8_t { Off, Motion, DoubleTap, Count };
-enum class Weather : uint8_t { Sunny, PartlyCloudy, Cloudy, LightRain, Rain, Thunder, Fog, Snow, Count };
+enum class Weather : uint8_t {
+  Sunny, PartlyCloudy, Cloudy, LightRain, Rain, Thunder, Fog, Snow,
+  ClearNight, Hail, ThunderRain, Pouring, Sleet, Windy, WindyCloudy, Exceptional, Count
+};
 enum class MappingCategory : uint8_t { SolarLoad = 1, Grid = 2, Battery = 4, Weather = 8, Ev = 16 };
 constexpr uint8_t kAllMappingCategories = 31;
 
 struct WeatherDetail {
+  const char *condition;
   const char *name;
   int8_t cloudCover;
   const char *currentConditions;
@@ -24,15 +28,25 @@ struct WeatherDetail {
 };
 
 constexpr WeatherDetail kWeather[] = {
-    {"Sunny", 12, nullptr, "Clear skies favor steady", "solar production."},
-    {"Partly cloudy", 48, nullptr, "More clouds by 16:00", "may reduce solar output."},
-    {"Cloudy", 92, nullptr, "Persistent clouds may", "keep production lower."},
-    {"Light rain", 84, nullptr, "Passing showers may", "cause short dips in output."},
-    {"Rain", 97, nullptr, "Rain clouds may limit", "production this afternoon."},
-    {"Thunderstorms", 98, nullptr, "Passing storms may", "cause sharp dips in output."},
-    {"Fog", -1, "Low visibility now", "Production may rise", "if the fog clears."},
-    {"Snow", -1, "Snow showers now", "Snow on the panels", "may reduce production."},
+    {"sunny", "Sunny", 12, nullptr, "Clear skies favor steady", "solar production."},
+    {"partlycloudy", "Partly cloudy", 48, nullptr, "More clouds by 16:00", "may reduce solar output."},
+    {"cloudy", "Cloudy", 92, nullptr, "Persistent clouds may", "keep production lower."},
+    {"light-rain", "Light rain", 84, nullptr, "Passing showers may", "cause short dips in output."},
+    {"rainy", "Rain", 97, nullptr, "Rain clouds may limit", "production this afternoon."},
+    {"lightning", "Thunderstorms", 98, nullptr, "Passing storms may", "cause sharp dips in output."},
+    {"fog", "Fog", -1, "Low visibility now", "Production may rise", "if the fog clears."},
+    {"snowy", "Snow", -1, "Snow showers now", "Snow on the panels", "may reduce production."},
+    {"clear-night", "Clear night", -1, "Clear skies after sunset", "Solar production resumes", "after sunrise."},
+    {"hail", "Hail", -1, "Hail showers now", "Storm clouds may", "reduce production."},
+    {"lightning-rainy", "Thunder & rain", -1, "Thunder and rain now", "Passing storms may", "cause sharp dips in output."},
+    {"pouring", "Heavy rain", -1, "Heavy rain now", "Dense cloud cover may", "keep production low."},
+    {"snowy-rainy", "Rain & snow", -1, "Rain and snow now", "Snow on the panels", "may reduce production."},
+    {"windy", "Windy", -1, "Strong winds now", "Output depends on", "sunlight and cloud cover."},
+    {"windy-variant", "Windy & cloudy", -1, "Wind and clouds now", "Passing clouds may", "vary solar output."},
+    {"exceptional", "Exceptional", -1, "Unusual conditions", "Check your weather", "provider for details."},
 };
+static_assert(sizeof(kWeather) / sizeof(kWeather[0]) == static_cast<uint8_t>(Weather::Count),
+              "Every weather condition needs a display entry");
 
 constexpr uint8_t kCurrentPresets[] = {6, 8, 10, 13, 16};
 constexpr int kHistoryPoints = 14;

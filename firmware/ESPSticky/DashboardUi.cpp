@@ -14,6 +14,7 @@ namespace {
 constexpr int kMargin = 14;
 constexpr int kGap = 12;
 constexpr int kContentTop = 56;
+constexpr int kWeatherIconSize = 45;
 constexpr uint8_t kDarkGray = 1;
 constexpr uint8_t kLightGray = 2;
 
@@ -374,9 +375,52 @@ void DashboardUi::navigation(Page page) {
 }
 
 void DashboardUi::weatherIcon(Weather weather, int x, int y, uint16_t ink, uint16_t paper) {
+  const auto line = [&](int x0, int y0, int x1, int y1) {
+    display_.drawLine(x + x0, y + y0, x + x1, y + y1, ink);
+  };
+  const auto rainDrop = [&](int dx, int dy, int length) {
+    line(dx, dy, dx - 3, dy + length);
+    line(dx + 1, dy, dx - 2, dy + length);
+  };
+  const auto flake = [&](int cx, int cy) {
+    display_.drawFastHLine(x + cx - 3, y + cy, 7, ink);
+    display_.drawFastVLine(x + cx, y + cy - 3, 7, ink);
+    line(cx - 2, cy - 2, cx + 2, cy + 2);
+    line(cx - 2, cy + 2, cx + 2, cy - 2);
+  };
+  const auto gust = [&](int from, int to, int row) {
+    display_.fillRect(x + from, y + row, to - from, 2, ink);
+    line(to, row, to + 3, row - 2);
+    line(to + 3, row - 2, to + 3, row - 5);
+    line(to + 3, row - 5, to, row - 7);
+    line(to, row - 7, to - 3, row - 7);
+  };
+  if (weather == Weather::ClearNight) {
+    display_.fillCircle(x + 18, y + 23, 13, ink);
+    display_.fillCircle(x + 23, y + 18, 11, paper);
+    display_.fillRect(x + 34, y + 10, 2, 9, ink);
+    display_.fillRect(x + 31, y + 13, 8, 2, ink);
+    return;
+  }
+  if (weather == Weather::Exceptional) {
+    for (int inset = 0; inset < 2; ++inset) {
+      line(22, 6 + inset * 3, 4 + inset * 3, 37 - inset);
+      line(22, 6 + inset * 3, 40 - inset * 3, 37 - inset);
+    }
+    display_.fillRect(x + 4, y + 36, 37, 2, ink);
+    display_.fillRect(x + 20, y + 17, 4, 11, ink);
+    display_.fillCircle(x + 22, y + 32, 2, ink);
+    return;
+  }
+  if (weather == Weather::Windy) {
+    gust(6, 30, 16);
+    gust(4, 36, 25);
+    gust(12, 28, 34);
+    return;
+  }
   if (weather == Weather::Sunny || weather == Weather::PartlyCloudy) {
-    const int cx = x + (weather == Weather::Sunny ? 20 : 13);
-    const int cy = y + (weather == Weather::Sunny ? 20 : 12);
+    const int cx = x + (weather == Weather::Sunny ? 22 : 14);
+    const int cy = y + (weather == Weather::Sunny ? 22 : 14);
     display_.drawCircle(cx, cy, 7, ink);
     display_.drawFastHLine(cx - 13, cy, 4, ink);
     display_.drawFastHLine(cx + 10, cy, 4, ink);
@@ -388,28 +432,48 @@ void DashboardUi::weatherIcon(Weather weather, int x, int y, uint16_t ink, uint1
     display_.drawLine(cx + 9, cy + 9, cx + 12, cy + 12, ink);
     if (weather == Weather::Sunny) return;
   }
-  display_.fillCircle(x + 11, y + 23, 7, ink);
-  display_.fillCircle(x + 21, y + 18, 10, ink);
-  display_.fillCircle(x + 32, y + 23, 7, ink);
-  display_.fillRect(x + 11, y + 22, 22, 8, ink);
+  const int cloudY = y + (weather == Weather::WindyCloudy ? -5 : 0);
+  display_.fillCircle(x + 11, cloudY + 23, 7, ink);
+  display_.fillCircle(x + 21, cloudY + 18, 10, ink);
+  display_.fillCircle(x + 32, cloudY + 23, 7, ink);
+  display_.fillRect(x + 11, cloudY + 22, 22, 8, ink);
   if (weather == Weather::PartlyCloudy) {
     display_.drawFastHLine(x + 9, y + 25, 27, paper);
-  } else if (weather == Weather::Rain || weather == Weather::LightRain) {
-    const int drops = weather == Weather::Rain ? 3 : 2;
-    const int length = weather == Weather::Rain ? 7 : 4;
+  } else if (weather == Weather::WindyCloudy) {
+    gust(6, 36, 33);
+    gust(10, 27, 41);
+  } else if (weather == Weather::LightRain || weather == Weather::Rain || weather == Weather::Pouring) {
+    const int drops = weather == Weather::LightRain ? 2 : weather == Weather::Rain ? 3 : 4;
+    const int length = weather == Weather::LightRain ? 4 : weather == Weather::Rain ? 7 : 10;
+    const int first = 22 - (drops - 1) * 9 / 2;
     for (int index = 0; index < drops; ++index) {
-      const int dx = x + 13 + index * 9;
-      display_.drawLine(dx, y + 34, dx - 3, y + 34 + length, ink);
+      rainDrop(first + index * 9, 33, length);
     }
-  } else if (weather == Weather::Thunder) {
-    display_.drawLine(x + 24, y + 30, x + 17, y + 37, ink);
-    display_.drawLine(x + 17, y + 37, x + 24, y + 37, ink);
-    display_.drawLine(x + 24, y + 37, x + 19, y + 43, ink);
+  } else if (weather == Weather::Thunder || weather == Weather::ThunderRain) {
+    for (int offset = 0; offset < 2; ++offset) {
+      line(24 + offset, 28, 18 + offset, 35);
+      line(18 + offset, 35, 24 + offset, 35);
+      line(24 + offset, 35, 19 + offset, 43);
+    }
+    if (weather == Weather::ThunderRain) {
+      rainDrop(12, 33, 7);
+      rainDrop(34, 33, 7);
+    }
   } else if (weather == Weather::Fog) {
-    display_.drawFastHLine(x + 7, y + 34, 28, ink);
-    display_.drawFastHLine(x + 11, y + 39, 20, ink);
+    display_.fillRect(x + 7, y + 34, 28, 2, ink);
+    display_.fillRect(x + 11, y + 40, 20, 2, ink);
   } else if (weather == Weather::Snow) {
-    for (int index = 0; index < 3; ++index) display_.fillCircle(x + 13 + index * 9, y + 36, 2, ink);
+    flake(12, 37);
+    flake(22, 40);
+    flake(32, 37);
+  } else if (weather == Weather::Sleet) {
+    rainDrop(13, 33, 7);
+    flake(22, 38);
+    rainDrop(34, 33, 7);
+  } else if (weather == Weather::Hail) {
+    display_.fillCircle(x + 12, y + 36, 2, ink);
+    display_.fillCircle(x + 22, y + 40, 2, ink);
+    display_.fillCircle(x + 32, y + 36, 2, ink);
   }
 }
 
@@ -434,10 +498,17 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   switch (showWeatherIcon ? data.weather : Weather::Count) {
     case Weather::PartlyCloudy:
     case Weather::Cloudy:
+    case Weather::WindyCloudy:
+    case Weather::Sleet:
     case Weather::LightRain: shade = kLightGray; break;
     case Weather::Rain:
+    case Weather::Pouring:
+    case Weather::Hail:
     case Weather::Fog: shade = kDarkGray; break;
-    case Weather::Thunder: shade = 0; break;
+    case Weather::ClearNight:
+    case Weather::Thunder:
+    case Weather::ThunderRain:
+    case Weather::Exceptional: shade = 0; break;
     default: break;
   }
   weatherShade(solarBox, shade);
@@ -470,7 +541,7 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   const int titleY = solarBox.y + 30;
   const int split = solarBox.x + solarBox.w / 2;
   const bool weatherEnabled = data.categoryEnabled(MappingCategory::Weather);
-  weatherButton_ = {split, solarBox.y + 7, solarBox.right() - 12 - split, 45};
+  weatherButton_ = {split, solarBox.y + 7, solarBox.right() - 12 - split, kWeatherIconSize};
   const int titleRight = weatherEnabled || canChoosePower ? split : solarBox.right() - 16;
   display_.setTextSize(1);
   display_.setFreeFont(&FreeSansBold18pt7b);
@@ -489,7 +560,7 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   if (weatherEnabled) {
     display_.drawFastVLine(split, titleY - 15, 31, ink);
     if (hasWeather) homeWeather(data, showWeatherIcon, ink, weatherPaper);
-    else compactBold("Weather unavailable", weatherButton_.right(), titleY, MR_DATUM, ink);
+    else compactBold("Weather unavailable", weatherButton_.x + 8, titleY, ML_DATUM, ink);
   }
 
   const Box readings{solarBox.x + 16, solarBox.y + 59, solarBox.w - 32, solarBox.h - 71};
@@ -516,9 +587,9 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
 }
 
 void DashboardUi::homeWeather(const DashboardData &data, bool showIcon, uint16_t ink, uint16_t paper) {
-  const int iconX = weatherButton_.right() - 45;
-  const int right = showIcon ? iconX - 8 : weatherButton_.right();
-  const int left = weatherButton_.x + 8;
+  const int iconX = weatherButton_.x + 8;
+  const int left = showIcon ? iconX + kWeatherIconSize + 6 : iconX;
+  const int availableWidth = weatherButton_.right() - left;
   const int y = weatherButton_.y + 23;
   const char *condition = showIcon ? kWeather[static_cast<int>(data.weather)].name : data.haWeather;
   const int high = data.homeAssistant ? data.weatherHighTenths : 294;
@@ -533,24 +604,25 @@ void DashboardUi::homeWeather(const DashboardData &data, bool showIcon, uint16_t
   display_.setTextSize(1);
   display_.setFreeFont(&FreeSansBold9pt7b);
   const int rangeWidth = display_.textWidth(range, 1);
-  const bool showRange = range[0] && rangeWidth <= right - left;
-  const bool singleLine = showRange && display_.textWidth(condition, 1) + rangeWidth + 8 <= right - left;
-  const int labelRight = singleLine ? right - rangeWidth - 8 : right;
+  const bool showRange = range[0] && rangeWidth <= availableWidth;
+  const int labelWidth = display_.textWidth(condition, 1);
+  const bool singleLine = showRange && labelWidth + rangeWidth + 8 <= availableWidth;
   const int labelY = showRange && !singleLine ? y - 10 : y;
   if (!showRange) {
     display_.setFreeFont(&FreeSansBold12pt7b);
-    if (display_.textWidth(condition, 1) > right - left) display_.setFreeFont(&FreeSansBold9pt7b);
+    if (display_.textWidth(condition, 1) > availableWidth) display_.setFreeFont(&FreeSansBold9pt7b);
   }
-  if (display_.textWidth(condition, 1) <= labelRight - left) {
-    text(condition, labelRight, labelY, 1, MR_DATUM, ink);
+  if (display_.textWidth(condition, 1) <= availableWidth) {
+    text(condition, left, labelY, 1, ML_DATUM, ink);
   } else {
-    fittedBold(condition, {left, labelY - 10, labelRight - left, 20}, false, ink);
+    fittedBold(condition, {left, labelY - 10, availableWidth, 20}, false, ink);
   }
   if (showRange) {
+    const int rangeX = singleLine ? left + labelWidth + 8 : left;
     const int rangeY = singleLine ? y : y + 11;
     display_.setFreeFont(&FreeSansBold9pt7b);
-    const int degreeX = right - display_.textWidth(" C", 1);
-    text(range, right, rangeY, 1, MR_DATUM, ink);
+    const int degreeX = rangeX + rangeWidth - display_.textWidth(" C", 1);
+    text(range, rangeX, rangeY, 1, ML_DATUM, ink);
     display_.drawCircle(degreeX, rangeY - 5, 2, ink);
   }
   display_.setFreeFont();
@@ -595,13 +667,6 @@ void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &dat
     formatEnergy(value, sizeof(value), data.exportTenths);
     powerMetric(exported, "Exported", value, ink);
   }
-  if (data.categoryEnabled(MappingCategory::Battery)) {
-    const int x = daily.right() - 10;
-    const int y = daily.y + 15;
-    display_.drawLine(x - 5, y - 2, x, y + 3, ink);
-    display_.drawLine(x, y + 3, x + 5, y - 2, ink);
-    add({daily.x, daily.y + 2, daily.w, daily.h - 2}, Action::HomeToday);
-  }
 }
 
 void DashboardUi::homeBattery(Box box, const DashboardData &data) {
@@ -612,7 +677,12 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data) {
   if (!estimate.duration[0]) box.h = std::min(box.h, rateBox.bottom() + 8 - box.y);
   display_.fillRoundRect(box.x, box.y, box.w, box.h, 6, white());
   display_.drawRoundRect(box.x, box.y, box.w, box.h, 6, TFT_BLACK);
-  compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center, top + 12, MC_DATUM);
+  add(box, Action::HomeToday);
+  const int statusY = top + 12;
+  compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center - 6, statusY, MC_DATUM);
+  const int caretX = box.right() - 11;
+  display_.drawLine(caretX - 5, statusY - 5, caretX, statusY, TFT_BLACK);
+  display_.drawLine(caretX, statusY, caretX - 5, statusY + 5, TFT_BLACK);
   const Box gauge{box.x + 12, top + 24, box.w - 30, 34};
   const int soc = data.homeBatterySoc;
   const int gaugeCenterY = gauge.y + gauge.h / 2;

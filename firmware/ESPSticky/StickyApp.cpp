@@ -547,8 +547,7 @@ void refreshHomeSelection() {
   const bool solarEnabled = data.categoryEnabled(MappingCategory::SolarLoad);
   const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
   if ((view.modal == Modal::Outlook && !data.weatherAvailable()) ||
-      (view.modal == Modal::HomeToday && (!data.categoryEnabled(MappingCategory::Battery) ||
-                                         (!solarEnabled && !gridEnabled))) ||
+      (view.modal == Modal::HomeToday && !data.categoryEnabled(MappingCategory::Battery)) ||
       (view.modal == Modal::HomePower && (!solarEnabled || !gridEnabled))) {
     view.modal = Modal::None;
     view.focused = -1;
