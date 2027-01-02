@@ -78,10 +78,11 @@ class DashboardUi {
   void power(int watts, int x, int y, uint8_t align = TL_DATUM, uint16_t color = TFT_BLACK);
   void percentage(int value, int x, int y, uint8_t font, uint8_t align, uint16_t ink);
   void batteryIcon(int soc, int x, int y, int width, uint16_t ink, uint16_t paper);
-  void homeBattery(Box box, const DashboardData &data);
+  void homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper);
   void header(const DashboardData &data, bool sleeping);
   void navigation(Page page);
   void home(const DashboardData &data, const ViewState &view, HomePowerMode mode);
+  void homeArtwork(Box box, Weather weather);
   void homePowerDetails(Box live, Box daily, const DashboardData &data, bool gridNow,
                         const char *gridLabel, int gridWatts, uint16_t ink);
   void powerMetric(Box box, const char *label, const char *value, uint16_t ink = TFT_BLACK);

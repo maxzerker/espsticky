@@ -18,6 +18,8 @@ constexpr int kWeatherIconSize = 45;
 constexpr uint8_t kDarkGray = 1;
 constexpr uint8_t kLightGray = 2;
 
+#include "WeatherArtwork.h"
+
 Box inset(Box box, int amount) {
   return {box.x + amount, box.y + amount, box.w - 2 * amount, box.h - 2 * amount};
 }
@@ -477,6 +479,43 @@ void DashboardUi::weatherIcon(Weather weather, int x, int y, uint16_t ink, uint1
   }
 }
 
+void DashboardUi::homeArtwork(Box box, Weather weather) {
+  const auto &art = kWeatherArt[static_cast<int>(weather)];
+  const uint8_t *run = art.runs;
+  constexpr int luminance[] = {0, 96, 159, 255};
+  constexpr int fadeSteps = 12;
+  constexpr int landscapeWidth = 420;
+  constexpr int landscapeHeight = 111;
+  const int fittedWidth = std::min(box.w, (box.h * landscapeWidth + landscapeHeight / 2) / landscapeHeight);
+  const int sideFade = fittedWidth < box.w ? fadeSteps : 0;
+  box.x += (box.w - fittedWidth) / 2;
+  box.w = fittedWidth;
+
+  const int background = luminance[art.background];
+  for (int row = 0; row < kWeatherArtHeight; ++row) {
+    const int top = row * box.h / kWeatherArtHeight;
+    const int bottom = (row + 1) * box.h / kWeatherArtHeight;
+    const int rowOpacity = std::min({top, box.h - bottom, fadeSteps});
+    for (int sourceX = 0; sourceX < kWeatherArtWidth;) {
+      const uint8_t packed = *run++;
+      const int next = sourceX + (packed >> 2) + 1;
+      const int difference = luminance[packed & 3] - background;
+      if (difference && rowOpacity && bottom > top) {
+        const int end = next * box.w / kWeatherArtWidth;
+        for (int left = sourceX * box.w / kWeatherArtWidth; left < end;) {
+          const int sideOpacity = sideFade ? std::min({left, box.w - 1 - left, fadeSteps}) : fadeSteps;
+          const int right = sideOpacity == fadeSteps ? std::min(end, box.w - sideFade) : left + 1;
+          const int value = background + difference * std::min(rowOpacity, sideOpacity) / fadeSteps;
+          const uint8_t shade = value < 48 ? 0 : value < 128 ? 1 : value < 207 ? 2 : 3;
+          if (shade != art.background) weatherShade({box.x + left, box.y + top, right - left, bottom - top}, shade);
+          left = right;
+        }
+      }
+      sourceX = next;
+    }
+  }
+}
+
 void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePowerMode mode) {
   const bool solarEnabled = data.categoryEnabled(MappingCategory::SolarLoad);
   const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
@@ -492,26 +531,19 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   const Box house = portrait_
       ? Box{body_.x, solarBox.bottom() + kGap, body_.w, body_.bottom() - solarBox.bottom() - kGap}
       : Box{solarBox.right() + kGap, body_.y, body_.right() - solarBox.right() - kGap, body_.h};
-  uint8_t shade = 3;
   const bool hasWeather = data.weatherAvailable();
   const bool showWeatherIcon = hasWeather && (!data.homeAssistant || data.haWeatherIcon);
-  switch (showWeatherIcon ? data.weather : Weather::Count) {
-    case Weather::PartlyCloudy:
-    case Weather::Cloudy:
-    case Weather::WindyCloudy:
-    case Weather::Sleet:
-    case Weather::LightRain: shade = kLightGray; break;
-    case Weather::Rain:
-    case Weather::Pouring:
-    case Weather::Hail:
-    case Weather::Fog: shade = kDarkGray; break;
-    case Weather::ClearNight:
-    case Weather::Thunder:
-    case Weather::ThunderRain:
-    case Weather::Exceptional: shade = 0; break;
-    default: break;
+  const bool showArtwork = showWeatherIcon && (solarEnabled || gridEnabled);
+  const uint8_t shade = showArtwork ? kWeatherArt[static_cast<int>(data.weather)].background : 3;
+  const uint16_t ink = shade == 0 ? white() : TFT_BLACK;
+  const uint16_t paper = gray(shade, shade == 0 ? TFT_BLACK : TFT_WHITE);
+  const Box daily{solarBox.x + 16, solarBox.bottom() - 79, solarBox.w - 32, 79};
+  const int artTop = solarBox.y + 52;
+  const int artBottom = daily.y - 119;
+  display_.fillRect(solarBox.x, solarBox.y, solarBox.w, solarBox.h, paper);
+  if (showArtwork) {
+    homeArtwork({solarBox.x + 2, artTop, solarBox.w - 4, artBottom - artTop}, data.weather);
   }
-  weatherShade(solarBox, shade);
   constexpr int radius = 11;
   for (int y = 0; y < radius; ++y) {
     for (int x = 0; x < radius; ++x) {
@@ -525,8 +557,6 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
     }
   }
   display_.drawRoundRect(solarBox.x, solarBox.y, solarBox.w, solarBox.h, radius, TFT_BLACK);
-  const uint16_t ink = shade < 2 ? white() : TFT_BLACK;
-  const uint16_t weatherPaper = gray(shade, shade < 2 ? TFT_BLACK : TFT_WHITE);
   const int netGrid = data.gridWatts();
   const int gridImport = data.homeAssistant ? data.haImport : std::max(0, -netGrid);
   const int gridExport = data.homeAssistant ? data.haExport : std::max(0, netGrid);
@@ -559,22 +589,25 @@ void DashboardUi::home(const DashboardData &data, const ViewState &view, HomePow
   }
   if (weatherEnabled) {
     display_.drawFastVLine(split, titleY - 15, 31, ink);
-    if (hasWeather) homeWeather(data, showWeatherIcon, ink, weatherPaper);
+    if (hasWeather) homeWeather(data, showWeatherIcon, ink, paper);
     else compactBold("Weather unavailable", weatherButton_.x + 8, titleY, ML_DATUM, ink);
   }
 
-  const Box readings{solarBox.x + 16, solarBox.y + 59, solarBox.w - 32, solarBox.h - 71};
-  display_.fillRect(readings.x, readings.y - 5, readings.w, 2, ink);
-  const Box daily{readings.x, readings.bottom() - 81, readings.w, 81};
-  const Box battery{readings.right() - 136, readings.y + 8, 136, daily.y - readings.y - 16};
-  const Box live{readings.x, battery.y, batteryEnabled ? battery.x - readings.x - 12 : readings.w, battery.h};
-  if (batteryEnabled) homeBattery(battery, data);
+  const int liveTop = showArtwork ? artBottom + 7 : solarBox.y + 67;
+  constexpr int batteryWidth = 144;
+  const Box battery{daily.right() - batteryWidth, liveTop, batteryWidth, daily.y - liveTop - 4};
+  const Box live{daily.x, liveTop, batteryEnabled ? battery.x - daily.x - 12 : daily.w, battery.h};
+  if (batteryEnabled) homeBattery(battery, data, ink, paper);
 
   const int primary = gridNow ? gridImport : solarEnabled ? data.solarWatts : absoluteWatts(data.batteryWatts);
   char primaryPower[14];
   formatKilowatts(primaryPower, sizeof(primaryPower), primary);
-  const uint8_t font = display_.textWidth(primaryPower, 8) + display_.textWidth("kW", 4) + 6 <= live.w ? 8 : 6;
-  number(primaryPower, "kW", live.x, live.y + 10, ink, font);
+  const int unitWidth = display_.textWidth("kW", 4) + 6;
+  uint8_t font = showArtwork ? 6 : 8;
+  if (display_.textWidth(primaryPower, font) + unitWidth > live.w) font = 6;
+  if (display_.textWidth(primaryPower, font) + unitWidth > live.w) font = 4;
+  const int readingY = showArtwork ? live.y + (50 - display_.fontHeight(font)) / 2 : live.y + 10;
+  number(primaryPower, "kW", live.x, readingY, ink, font);
 
   if (solarEnabled || gridEnabled) {
     int watts = absoluteWatts(grid);
@@ -639,8 +672,7 @@ void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &dat
                                    const char *gridLabel, int gridWatts, uint16_t ink) {
   const bool gridEnabled = data.categoryEnabled(MappingCategory::Grid);
   char value[18];
-  const Box meters{live.x, live.bottom() - 59, live.w, 53};
-  display_.drawFastHLine(meters.x, meters.y - 5, meters.w, ink);
+  const Box meters{live.x, live.bottom() - 53, live.w, 53};
   if (gridNow) {
     formatTenths(value, sizeof(value), data.gridVoltageTenths, " V");
     powerMetric(column(meters, 0, 2, 12), "Voltage", value, ink);
@@ -657,7 +689,7 @@ void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &dat
 
   display_.drawFastHLine(daily.x, daily.y, daily.w, ink);
   bold("Today", daily.x, daily.y + 15, ML_DATUM, ink);
-  const Box totals{daily.x, daily.y + 29, daily.w, 52};
+  const Box totals{daily.x, daily.y + 26, daily.w, 52};
   const bool showExport = !gridNow && gridEnabled;
   formatEnergy(value, sizeof(value), gridNow ? data.importTenths : data.producedTenths);
   powerMetric(showExport ? column(totals, 0, 2, 22) : totals, gridNow ? "Imported" : "Produced", value, ink);
@@ -669,40 +701,40 @@ void DashboardUi::homePowerDetails(Box live, Box daily, const DashboardData &dat
   }
 }
 
-void DashboardUi::homeBattery(Box box, const DashboardData &data) {
+void DashboardUi::homeBattery(Box box, const DashboardData &data, uint16_t ink, uint16_t paper) {
   const int center = box.x + box.w / 2;
-  const int top = box.y + std::max(0, (box.h - 152) / 2);
-  const Box rateBox{box.x + 4, top + 62, box.w - 8, 25};
+  const int top = box.y;
+  const Box rateBox{box.x + 4, top + 46, box.w - 8, 23};
   auto estimate = batteryEstimate(data);
-  if (!estimate.duration[0]) box.h = std::min(box.h, rateBox.bottom() + 8 - box.y);
-  display_.fillRoundRect(box.x, box.y, box.w, box.h, 6, white());
-  display_.drawRoundRect(box.x, box.y, box.w, box.h, 6, TFT_BLACK);
+  const int contentHeight = !estimate.duration[0] ? 72 : estimate.finishTime[0] ? 108 : 98;
+  box.h = std::min(box.h, contentHeight);
+  display_.drawFastVLine(box.x - 6, top + 3, box.h - 6, ink);
   add(box, Action::HomeToday);
-  const int statusY = top + 12;
-  compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center - 6, statusY, MC_DATUM);
+  const int statusY = top + 8;
+  compactBold(direction(data.batteryWatts, "Charging", "Discharging"), center - 6, statusY, MC_DATUM, ink);
   const int caretX = box.right() - 11;
-  display_.drawLine(caretX - 5, statusY - 5, caretX, statusY, TFT_BLACK);
-  display_.drawLine(caretX, statusY, caretX - 5, statusY + 5, TFT_BLACK);
-  const Box gauge{box.x + 12, top + 24, box.w - 30, 34};
+  display_.drawLine(caretX - 5, statusY - 5, caretX, statusY, ink);
+  display_.drawLine(caretX, statusY, caretX - 5, statusY + 5, ink);
+  const Box gauge{box.x + 12, top + 19, box.w - 30, 28};
   const int soc = data.homeBatterySoc;
   const int gaugeCenterY = gauge.y + gauge.h / 2;
-  display_.fillRoundRect(gauge.right() - 1, gaugeCenterY - 6, 6, 12, 2, TFT_BLACK);
-  display_.drawRoundRect(gauge.x, gauge.y, gauge.w, gauge.h, 4, TFT_BLACK);
-  display_.drawRoundRect(gauge.x + 1, gauge.y + 1, gauge.w - 2, gauge.h - 2, 3, TFT_BLACK);
+  display_.fillRoundRect(gauge.right() - 1, gaugeCenterY - 6, 6, 12, 2, ink);
+  display_.drawRoundRect(gauge.x, gauge.y, gauge.w, gauge.h, 4, ink);
+  display_.drawRoundRect(gauge.x + 1, gauge.y + 1, gauge.w - 2, gauge.h - 2, 3, ink);
   const Box volume = inset(gauge, 4);
   const int filled = soc >= 0 && soc <= 100 ? volume.w * soc / 100 : 0;
-  if (filled) display_.fillRect(volume.x, volume.y, filled, volume.h, TFT_BLACK);
+  if (filled) display_.fillRect(volume.x, volume.y, filled, volume.h, ink);
   const int gaugeCenterX = gauge.x + gauge.w / 2;
-  percentage(soc, gaugeCenterX, gaugeCenterY, 4, MC_DATUM, TFT_BLACK);
+  percentage(soc, gaugeCenterX, gaugeCenterY, 1, MC_DATUM, ink);
   if (filled) {
-    // Draw the same percentage in white inside the filled part of the gauge.
+    // Reverse the percentage where it crosses the fill.
     display_.setViewport(volume.x, volume.y, filled, volume.h, false);
-    percentage(soc, gaugeCenterX, gaugeCenterY, 4, MC_DATUM, white());
+    percentage(soc, gaugeCenterX, gaugeCenterY, 1, MC_DATUM, paper);
     display_.resetViewport();
   }
   char rate[18];
   formatWatts(rate, sizeof(rate), absoluteWatts(data.batteryWatts));
-  fittedBold(rate, rateBox, false, TFT_BLACK, true);
+  fittedBold(rate, rateBox, false, ink, true);
 
   if (estimate.duration[0]) {
     display_.setTextSize(1);
@@ -716,13 +748,13 @@ void DashboardUi::homeBattery(Box box, const DashboardData &data) {
         target = split + 1;
       }
     }
-    compactBold(estimate.duration, center, top + 94, MC_DATUM);
-    if (target) compactBold(target, center, top + 111, MC_DATUM);
+    compactBold(estimate.duration, center, top + (target ? 73 : 78), MC_DATUM, ink);
+    if (target) compactBold(target, center, top + 88, MC_DATUM, ink);
     if (estimate.finishTime[0]) {
-      const int finishY = top + (target ? 132 : 121);
-      bold(estimate.finishTime, center, finishY, MC_DATUM);
-      compactBold(estimate.finishDay[0] ? estimate.finishDay : "Est. finish",
-                  center, top + (target ? 149 : 143), MC_DATUM);
+      char finish[24];
+      if (estimate.finishDay[0]) snprintf(finish, sizeof(finish), "%s %s", estimate.finishTime, estimate.finishDay);
+      else snprintf(finish, sizeof(finish), "Est. %s", estimate.finishTime);
+      compactBold(finish, center, top + (target ? 103 : 98), MC_DATUM, ink);
     }
   }
 }
